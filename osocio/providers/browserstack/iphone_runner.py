@@ -354,8 +354,107 @@ class FormFillerIphone(GenericCountryBase):
         return False if self._nativo else super()._refill_brasil_doc_sendkeys(form_data)
 
     # ── llenado ──────────────────────────────────────────────────────────────
+    def _gm_wrapped_ios_field(self, label):
+        normalized = self._gm_wrapped_normalize(label)
+        if normalized == "nombre":
+            return "name"
+        if normalized in ("fecha de nacimiento", "fecha nacimiento"):
+            return "birth_date"
+        if normalized in (
+            "lugar donde vives", "departamento", "ciudad", "city", "provincia", "province",
+        ):
+            return "location"
+        if normalized in ("e mail", "email", "correo electronico", "correo"):
+            return "email"
+        if "tratamiento de datos" in normalized or "consent" in normalized:
+            return "consent"
+        if normalized == "website":
+            return "website"
+        return ""
+
+    def _fill_gm_wrapped_ios(self, form_data):
+        values = self._gm_wrapped_values(form_data)
+        self._current_form_data = form_data
+        self._snapshot_ios = {}
+        self._tipo_doc_ios = ""
+        if not getattr(self, "_gm_wrapped_initial_validation_clicked", False):
+            if not self._nativo.tocar_texto("CALCULAR"):
+                raise RuntimeError("No se encontró el botón CALCULAR para validar GM Wrapped.")
+            self._gm_wrapped_initial_validation_clicked = True
+
+        self._nativo.elegir_opcion = self._elegir_opcion_ios
+        previous_checkbox_preference = getattr(self._nativo, "preferencia_checkbox", None)
+
+        def consent_preference(control):
+            if self._gm_wrapped_ios_field(control.get("etiqueta", "")) == "consent":
+                return False
+            return previous_checkbox_preference(control) if previous_checkbox_preference else None
+
+        self._nativo.preferencia_checkbox = consent_preference
+        seen = {}
+
+        def value_for(kind, label, options=None):
+            field = self._gm_wrapped_ios_field(label)
+            if kind == "texto":
+                return values[field] if field in ("name", "birth_date", "email") else OMITIR
+            if kind == "select":
+                return None if field == "location" else OMITIR
+            return OMITIR
+
+        def record_field(record):
+            field = self._gm_wrapped_ios_field(record.get("etiqueta", ""))
+            if field not in ("name", "birth_date", "location", "email"):
+                return
+            value = record.get("quedo") or ""
+            if value.startswith(("(", "no ", "sin ", "ERROR")):
+                return
+            seen[field] = value
+            field_id = (
+                self._gm_wrapped_location_field_id()
+                if field == "location"
+                else self._GM_WRAPPED_FIELDS[field]
+            )
+            recorded_value = value
+            self._record_field_value(field_id, recorded_value)
+            entry = {
+                "id": field_id, "realId": field_id, "name": field_id,
+                "value": recorded_value, "text": recorded_value,
+            }
+            self._snapshot_ios[field_id] = entry
+
+        self._nativo.llenar(value_for, al_llenar=record_field)
+        for field in ("name", "birth_date", "location", "email"):
+            if field not in seen:
+                raise RuntimeError(f"No se pudo completar el campo GM Wrapped: {field}.")
+
+        self._nativo._nativo()
+        try:
+            controls = self._nativo.escanear()["controles"]
+        finally:
+            self._nativo._webview()
+        consent = next(
+            (control for control in controls
+             if control["tipo"] == "checkbox"
+             and self._gm_wrapped_ios_field(control.get("etiqueta", "")) == "consent"),
+            None,
+        )
+        if consent is None:
+            raise RuntimeError("No se encontró el consentimiento de datos en GM Wrapped.")
+        if consent.get("valor") != "1":
+            if self._nativo.marcar(consent) != "marcado":
+                raise RuntimeError("No se pudo marcar el consentimiento de datos en GM Wrapped.")
+        self._record_field_value("wf-consent", "true")
+        self._snapshot_ios["wf-consent"] = {
+            "id": "wf-consent", "realId": "wf-consent", "name": "wf-consent",
+            "value": "true", "text": "true",
+        }
+        screenshot_number = int(getattr(self, "ss_counter", 1) or 1)
+        return self.screenshot_manager.fname("form", "completado", screenshot_number)
+
     def fill_form_fields(self, form_data):
         """Llena el form dentro de la landing con los valores que decide la app."""
+        if self._nativo and getattr(self, "_gm_wrapped_active", False):
+            return self._fill_gm_wrapped_ios(form_data)
         if not self._nativo:
             return super().fill_form_fields(form_data)  # form sin iframe: DOM normal
         self._current_form_data = form_data
@@ -607,6 +706,25 @@ class FormFillerIphone(GenericCountryBase):
         nativo = self._nativo
         if nativo is None:
             return super().submit_and_verify_form(current_ss_number, expected_form_url)
+        if getattr(self, "_gm_wrapped_active", False):
+            try:
+                self._sync_tracked_with_dom_before_submit(getattr(self, "_current_form_data", {}))
+            except Exception as e:
+                print(f"  ⚠ Datos vs Excel: {e}")
+            self.frenar_si_pidieron_detener()
+            if not nativo.tocar_texto("CALCULAR"):
+                return "Error al enviar: no se encontró el botón CALCULAR", None
+            estado, texto = nativo.esperar_ty()
+            if estado == "ty":
+                print(f"✓ GM Wrapped calculado: {texto}")
+                nativo.mostrar_ty()
+                return "Lead enviado correctamente", self.screenshot_manager.fname(
+                    "form", "typage", current_ss_number
+                )
+            if estado == "event_id":
+                print(f"  ⚠ Error event_id: {texto}")
+                return "ERROR_EVENT_ID: Error de servidor al envío - formulario recargado automáticamente", None
+            return "Formulario sigue visible (TY Page no detectada)", None
         try:
             self._sync_tracked_with_dom_before_submit(getattr(self, "_current_form_data", {}))
         except Exception as e:

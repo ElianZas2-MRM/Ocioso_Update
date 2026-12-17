@@ -295,8 +295,26 @@ class FormNativoIOS:
                 valor = (e.get("value") or e.get("label") or "").strip()
                 etiqueta = etiqueta_de(e, excluir=valor) or etiqueta_arriba(e)
                 if etiqueta:   # sin label (adentro o justo arriba) no es un select del form
-                    controles.append({"tipo": "select", "e": e, "valor": valor, "etiqueta": etiqueta,
-                                      "habilitado": e.get("enabled") == "true"})
+                    control = {"tipo": "select", "e": e, "valor": valor, "etiqueta": etiqueta,
+                               "habilitado": e.get("enabled") == "true"}
+                    if _norm(etiqueta) == "lugar donde vives":
+                        control["single"] = True
+                    controles.append(control)
+            elif (tag in ("Button", "Other") and visible
+                  and _norm(_texto(e)) == "lugar donde vives"
+                  and (contenedor is None or id(e) in del_form)):
+                valor = (e.get("value") or "").strip()
+                if not valor or _norm(valor) == "lugar donde vives":
+                    valor = "Seleccionar"
+                etiqueta = (
+                    etiqueta_de(e, excluir=_texto(e))
+                    or etiqueta_arriba(e)
+                    or _texto(e)
+                )
+                controles.append({
+                    "tipo": "select", "e": e, "valor": valor, "etiqueta": etiqueta,
+                    "habilitado": e.get("enabled") == "true", "single": True,
+                })
             # Por pertenencia al árbol del form, no por posición: un tab del menú fijo de la
             # landing ("Universo EV" en BR tenho-interesse) también es un Switch y queda
             # ENCIMA del form; tocarlo hace saltar la página.
@@ -582,10 +600,12 @@ class FormNativoIOS:
             return self._elegir_en_ruedita(ruedas[0], opcion)
         r = self._elegir_en_menu(opcion, c.get("etiqueta", ""))
         if r == "no abrió ni ruedita ni menú":
-            r = self._elegir_en_lista_web(c, opcion) or r
+            r = self._elegir_en_lista_web(
+                c, opcion, single=bool(c.get("single"))
+            ) or r
         return r
 
-    def _elegir_en_lista_web(self, c, opcion: Optional[str]) -> str:
+    def _elegir_en_lista_web(self, c, opcion: Optional[str], single: bool = False) -> str:
         """Desplegable hecho con botones (role=listbox / role=option, AR gm_front/form/kits:
         "Kits de Mantenimiento"): al tocarlo aparecen las opciones como Button debajo, dentro
         del form. Se eligen al azar (una cantidad al azar: puede ser de selección múltiple)
@@ -615,6 +635,14 @@ class FormNativoIOS:
             return ""
         if opcion:
             elegir = [b for b in opciones if _norm(_texto(b)) == _norm(opcion)] or [random.choice(opciones)]
+        elif single:
+            textos = [_texto(b) for b in opciones]
+            elegida = self.elegir_opcion(c.get("etiqueta", ""), textos) \
+                if self.elegir_opcion is not None else None
+            coincidencia = next(
+                (b for b in opciones if _norm(_texto(b)) == _norm(elegida)), None
+            )
+            elegir = [coincidencia if coincidencia is not None else random.choice(opciones)]
         else:
             elegir = random.sample(opciones, random.randint(1, len(opciones)))
         textos = [_texto(b) for b in elegir]
@@ -622,8 +650,9 @@ class FormNativoIOS:
         for b in sorted(elegir, key=lambda b: -_num(b, "y")):   # de abajo hacia arriba
             self._tocar_centro(b)
             time.sleep(0.4)
-        self._tocar_centro(c["e"])   # cerrar la lista
-        time.sleep(0.6)
+        if not single:
+            self._tocar_centro(c["e"])   # cerrar la lista múltiple
+            time.sleep(0.6)
         return " | ".join(textos)
 
     def _elegir_en_ruedita(self, rueda, opcion: Optional[str]) -> str:
