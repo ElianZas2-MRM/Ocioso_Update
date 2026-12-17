@@ -1,6 +1,6 @@
 {
   "pais": "Ecuador",
-  "ultima_deteccion": "2026-09-02T13:54:24",
+  "ultima_deteccion": "2026-11-25T09:35:54",
   "campos_nuevos": [
     {
       "id": "NOMBRE",
@@ -266,6 +266,27 @@
       "type": "select",
       "required": true,
       "label": "event",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "wf-name",
+      "type": "text",
+      "required": false,
+      "label": "Nombre",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "wf-birth-date",
+      "type": "text",
+      "required": false,
+      "label": "Fecha de Nacimiento",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "wf-email",
+      "type": "text",
+      "required": false,
+      "label": "E-mail",
       "origen": "runtime_discovery"
     }
   ]

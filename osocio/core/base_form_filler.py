@@ -45,6 +45,7 @@ from osocio.core.form_filler.desplegables import DesplegablesMixin
 from osocio.core.form_filler.ids_dinamicos import IdsDinamicosMixin
 from osocio.core.form_filler.por_mercado import ReglasPorMercadoMixin
 from osocio.core.form_filler.aem import FormulariosAEMMixin
+from osocio.core.form_filler.gm_wrapped import GMWrappedMixin
 from osocio.core.form_filler.navegacion import NavegacionDOMMixin
 from osocio.core.screenshot_manager import ScreenshotManager, ScreenshotManagerNulo
 from osocio.core.browser.browser_actions import BrowserActions
@@ -91,7 +92,7 @@ class DetenidoPorUsuario(Exception):
 MENSAJE_DETENIDO = "Detenido por el usuario: el lead NO se envió"
 
 
-class BaseFormFiller(FormulariosAEMMixin, ReglasPorMercadoMixin, IdsDinamicosMixin, DesplegablesMixin, CasillasYRadiosMixin, NavegacionDOMMixin):
+class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin, IdsDinamicosMixin, DesplegablesMixin, CasillasYRadiosMixin, NavegacionDOMMixin):
     """Clase base unificada para todos los formularios de países"""
 
     # Default de clase a proposito: hay codigo que lee esto antes de que empiece una
@@ -2281,6 +2282,8 @@ class BaseFormFiller(FormulariosAEMMixin, ReglasPorMercadoMixin, IdsDinamicosMix
 
     def fill_form_fields(self, form_data):
         """Llena el formulario con detección automática de pasos (un solo flujo)."""
+        if getattr(self, "_gm_wrapped_active", False):
+            return self._fill_gm_wrapped_dom(form_data)
         return self.fill_form_fields_auto_step(form_data)
 
     def _is_placeholder_text(self, option_text):
@@ -4748,6 +4751,10 @@ class BaseFormFiller(FormulariosAEMMixin, ReglasPorMercadoMixin, IdsDinamicosMix
                             return True
                     except Exception:
                         pass
+                # GM Wrapped reemplaza el formulario por la historia calculada, no por una
+                # thank-you page. Es la confirmación propia de su POST /api/submit.
+                if getattr(self, "_gm_wrapped_active", False) and self._gm_wrapped_success_visible():
+                    return True
                 # Plataforma clásica: div#thank-you display:block
                 try:
                     el = d.find_element(By.CSS_SELECTOR, "div#thank-you")
@@ -5006,6 +5013,7 @@ class BaseFormFiller(FormulariosAEMMixin, ReglasPorMercadoMixin, IdsDinamicosMix
                     expected_form_url = ""
 
                 use_iframe = bool(expected_form_url)
+                self._configure_gm_wrapped_row(landing_url, expected_form_url, raw_headers, row)
                 self._avisar_lead("inicio", fila=i, numero=_done_leads + 1, total=_total_leads,
                                   url=landing_url)
 
@@ -5242,6 +5250,8 @@ class BaseFormFiller(FormulariosAEMMixin, ReglasPorMercadoMixin, IdsDinamicosMix
                                     _btn_empty.click()
                                 except Exception:
                                     self.driver.execute_script("arguments[0].click();", _btn_empty)
+                                if getattr(self, "_gm_wrapped_active", False):
+                                    self._gm_wrapped_initial_validation_clicked = True
                                 time.sleep(0.5)  # esperar a que JS muestre los errores de validación
                                 self._detectar_checkboxes_con_error()
                                 if self.screenshot_manager:

@@ -1,6 +1,6 @@
 {
   "pais": "Chile",
-  "ultima_deteccion": "2026-11-19T13:17:37",
+  "ultima_deteccion": "2026-12-02T08:00:58",
   "campos_nuevos": [
     {
       "id": "comment",
@@ -459,6 +459,27 @@
       "type": "select",
       "required": true,
       "label": "purchase-requirement",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "wf-name",
+      "type": "text",
+      "required": false,
+      "label": "Nombre",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "wf-birth-date",
+      "type": "text",
+      "required": false,
+      "label": "Fecha de Nacimiento",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "wf-email",
+      "type": "text",
+      "required": false,
+      "label": "E-mail",
       "origen": "runtime_discovery"
     }
   ]

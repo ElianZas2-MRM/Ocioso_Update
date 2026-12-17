@@ -654,6 +654,17 @@ def test_iphone_select_con_placeholder_en_el_label():
     assert len(sel) == 1 and sel[0]["etiqueta"] == "Kits de Mantenimiento" and f._pendiente(sel[0])
 
 
+def test_iphone_gm_wrapped_location_button_is_a_single_select():
+    f = _form_nativo_de_prueba([
+        ("StaticText", _caja(36, 180, 200, 18, label="Lugar donde vives")),
+        ("Button", _caja(36, 205, 358, 60, label="Lugar donde vives", enabled="true")),
+    ])
+    select = next(c for c in f.escanear()["controles"] if c["tipo"] == "select")
+    assert select["etiqueta"] == "Lugar donde vives"
+    assert select["single"]
+    assert f._pendiente(select)
+
+
 def test_iphone_switch_del_menu_de_la_landing_no_es_checkbox_del_form():
     """BR tenho-interesse: el tab "Universo EV" del menú fijo de la landing es un Switch que
     queda encima del form. No es un checkbox del form (tocarlo hace saltar la página)."""
@@ -704,6 +715,34 @@ def test_iphone_lista_web_de_kits_elige_opciones_debajo_del_desplegable():
     elegidas = r.split(" | ")
     assert elegidas and set(elegidas) <= {"Aceite y Filtro", "Bujías", "Escobillas Delanteras"}
     assert tocados[-1] == "Seleccionar"            # al final se cierra la lista
+
+
+def test_iphone_lista_web_de_ubicacion_elije_solo_una_opcion_y_no_reabre():
+    import xml.etree.ElementTree as ET
+    from osocio.providers.browserstack.ios_nativo import FormNativoIOS
+    T = "XCUIElementType"
+    raiz = ET.Element(T + "Application")
+    form = ET.SubElement(ET.SubElement(raiz, T + "WebView"), T + "Other", dict(x="0", y="0", width="430", height="900"))
+    trig = ET.SubElement(form, T + "Button", dict(x="36", y="200", width="358", height="60", label="Lugar donde vives"))
+    for i, t in enumerate(("Antioquia", "Bogotá D.C.", "Cundinamarca")):
+        ET.SubElement(form, T + "Button", dict(x="37", y=str(266 + 40 * i), width="356", height="40", label=t))
+    f = object.__new__(FormNativoIOS)
+    f._fuente = lambda: raiz
+    f._contenedor_del_form = lambda r: form
+    f.log = lambda *a: None
+    f.elegir_opcion = lambda _label, opciones: opciones[1]
+    tocados = []
+    f._tocar_centro = lambda e: tocados.append(e.get("label"))
+    import osocio.providers.browserstack.ios_nativo as m
+    dormir, m.time.sleep = m.time.sleep, (lambda s: None)
+    try:
+        elegida = f._elegir_en_lista_web(
+            {"e": trig, "etiqueta": "Lugar donde vives"}, None, single=True
+        )
+    finally:
+        m.time.sleep = dormir
+    assert elegida == "Bogotá D.C."
+    assert tocados == ["Bogotá D.C."]
 
 
 def test_iphone_lista_multiple_con_n_seleccionados_ya_esta_completa():
