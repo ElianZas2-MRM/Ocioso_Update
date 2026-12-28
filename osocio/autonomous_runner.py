@@ -193,9 +193,12 @@ def obtener_numero_mayor_existente(pais, tipo="excel", basename=None, es_t3=Fals
 def _build_country_command(pais_nombre, env_param, excel_suffix=""):
     extra = ["--excel-suffix", excel_suffix] if excel_suffix else []
     if getattr(sys, 'frozen', False):
-        return [sys.executable, "--run-country", pais_nombre, "--environment", env_param, "--scheduled"] + extra
+        return [
+            sys.executable, "--run-country", pais_nombre, "--environment", env_param,
+            "--scheduled", "--no-email",
+        ] + extra
     return [sys.executable, os.path.join(PROJECT_ROOT, "run.py"), "--run-country", pais_nombre,
-            "--environment", env_param, "--scheduled"] + extra
+            "--environment", env_param, "--scheduled", "--no-email"] + extra
 
 
 def _etiqueta_t3(pais):
