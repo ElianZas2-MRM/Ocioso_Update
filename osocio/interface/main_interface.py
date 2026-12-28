@@ -42,12 +42,14 @@ try:
     from osocio.utils.scheduling import guardar_programacion, cargar_programacion, limpiar_programacion
     from osocio.interface.field_validation_ui import build_field_validation_tab
     from osocio.interface.dealer_comparator_ui import build_dealer_comparator_tab
+    from osocio.interface.dealer_extractor_ui import build_dealer_extractor_tab
     from osocio.interface.ids_dinamicos_ui import construir_ids_dinamicos
 except Exception as _imp_err:  # noqa: BLE001
     BACKEND_OK = False
     _BACKEND_IMPORT_ERROR = str(_imp_err)
     build_field_validation_tab = None
     build_dealer_comparator_tab = None
+    build_dealer_extractor_tab = None
     construir_ids_dinamicos = None
     COUNTRY_CONFIGS = {}
 
@@ -843,10 +845,12 @@ if os.name == 'nt':
 else:
     SysTrayIcon = None
 
-def iniciar_interfaz(autostart_leads=False):
+def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
     """autostart_leads: la app se abrió sola desde el Programador de tareas de
     Windows. Arranca normal y, apenas termina de construirse la UI, dispara el
-    envío de leads programado sin que nadie toque un botón."""
+    envío de leads programado sin que nadie toque un botón.
+    scheduled_slot identifica ese mismo disparo para evitar que el monitor interno
+    y el Programador de Windows ejecuten dos corridas del mismo horario."""
     # AppUserModelID propio: evita que Windows agrupe la app bajo el ícono de python.exe en la barra de tareas
     if os.name == 'nt':
         try:
@@ -1236,6 +1240,7 @@ def iniciar_interfaz(autostart_leads=False):
         "scheduler": ("Testeo Programado", "Corridas automáticas por día y horario", "monitor_lav.png"),
         "validation": ("Validación de Campos", "Revisá que los campos de cada form estén bien", "search_lavender.png"),
         "dealers": ("Comparar Dealers vs Form", "Los concesionarios del Excel contra los del form", "link_lav.png"),
+        "extractor": ("Extraer Dealers Brasil", "Exportá regiones, ciudades y dealers a Excel", "download_blue.png"),
         "excel": ("Generar Excels con Datos", "Armá los Excels de leads a partir de las URLs", "download_blue.png"),
         "ids": ("IDs Dinámicos", "Campos detectados, IDs y dependencias", "copy_lavender.png"),
         "config": ("Configurar", "Opciones generales de la app", "gear_lav.png"),
@@ -1243,7 +1248,7 @@ def iniciar_interfaz(autostart_leads=False):
     _GRUPOS_MENU = [
         ("Envíos", ["leads", "scheduler"]),
         ("Validaciones", ["validation", "dealers"]),
-        ("Herramientas", ["excel", "ids", "config"]),
+        ("Herramientas", ["excel", "extractor", "ids", "config"]),
     ]
     _al_mostrar_pagina = {}   # clave → función a llamar cada vez que se abre esa página
     pagina_activa = ["leads"]
@@ -2665,54 +2670,35 @@ def iniciar_interfaz(autostart_leads=False):
     btn_results_leads.bind("<Leave>", lambda e: btn_results_leads.config(bg=BUTTON_INACTIVE))
 
     # Monitor semanal: dispara la ejecución cuando llega un horario programado (app abierta)
-    _SCHED_TRIG_PATH = os.path.join(JSON_DIR, "scheduler_triggered.json")
-    _sched_triggered = {}
     _DAYS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
-    def _sched_load_triggered():
-        try:
-            import json
-            with open(_SCHED_TRIG_PATH, encoding="utf-8") as f:
-                raw = json.load(f)
-            return {tuple(k.split("|")): _date.fromisoformat(v) for k, v in raw.items()}
-        except Exception:
-            return {}
+    def _sched_reclamar_slot(modo, hora):
+        from osocio.utils.scheduling import reclamar_slot_programado
 
-    def _sched_save_triggered():
-        try:
-            import json
-            # Las claves son ("leads"|"masivo", día, hora): hay que guardar las TRES
-            # partes. Antes se guardaban sólo las dos primeras, así que al releer el
-            # archivo la clave nunca coincidía y, además, todos los horarios de un
-            # mismo día se pisaban entre sí.
-            with open(_SCHED_TRIG_PATH, "w", encoding="utf-8") as f:
-                json.dump({"|".join(k): v.isoformat() for k, v in _sched_triggered.items()}, f)
-        except Exception:
-            pass
+        ahora = _dt.now()
+        dia = _DAYS_ES[ahora.weekday()]
+        return reclamar_slot_programado(modo, dia, hora, ahora.date())
 
-    def _sched_marcar_ventana_actual(modo="leads"):
-        """Marca como disparados los horarios cuya ventana contiene este momento.
-
-        Lo usa el arranque automático: si la app la abrió el Programador de tareas y
-        ya está ejecutando, el monitor interno no tiene que lanzar la misma corrida
-        otra vez unos segundos después.
-        """
+    def _sched_marcar_ventana_actual(modo="leads", hora_programada=None):
+        """Reclama el slot del autostart en el mismo registro que usa el monitor."""
         cfg = scheduler_cfg_leads if modo == "leads" else scheduler_cfg_masivo
         ahora = _dt.now()
         dia = _DAYS_ES[ahora.weekday()]
+        if hora_programada:
+            return _sched_reclamar_slot(modo, hora_programada)
+
         now_min = ahora.hour * 60 + ahora.minute
         for hora in list((cfg.get("horarios") or {}).get(dia, [])):
             try:
                 hh, mm = int(hora[:2]), int(hora[3:5])
-            except Exception:
+            except (TypeError, ValueError):
                 continue
             start = hh * 60 + mm
             if start <= now_min < start + 15:
-                _sched_triggered[(modo, dia, hora)] = ahora.date()
-        _sched_save_triggered()
+                return _sched_reclamar_slot(modo, hora)
+        return None
 
     def _sched_monitor():
-        _sched_triggered.update(_sched_load_triggered())
         while True:
             try:
                 ahora = _dt.now()
@@ -2728,15 +2714,7 @@ def iniciar_interfaz(autostart_leads=False):
                             continue
                         start = hh * 60 + mm
                         if start <= now_min < start + 15:
-                            key = ("leads", dia, hora)
-                            if _sched_triggered.get(key) != ahora.date():
-                                # Antes había un `if not first:` que en la PRIMERA vuelta
-                                # marcaba el slot como disparado SIN ejecutarlo. Si abrías
-                                # la app dentro de la ventana del horario (p. ej. 09:05 con
-                                # el slot de las 09:00), ese horario quedaba quemado para
-                                # todo el día y no corría nunca.
-                                _sched_triggered[key] = ahora.date()
-                                _sched_save_triggered()
+                            if _sched_reclamar_slot("leads", hora):
                                 root.after(0, lambda: execute_send_leads(scheduled=True))
 
                 # Programación para Revisión Masiva
@@ -2748,16 +2726,7 @@ def iniciar_interfaz(autostart_leads=False):
                             continue
                         start = hh * 60 + mm
                         if start <= now_min < start + 15:
-                            key = ("masivo", dia, hora)
-                            if _sched_triggered.get(key) != ahora.date():
-                                # Mismo criterio que en Envío de Leads (ver comentario arriba):
-                                # sin guard de "primera vuelta". Acá además `first` nunca llegaba
-                                # a existir — se leía antes de asignarse, tiraba NameError que el
-                                # `except Exception: pass` de abajo se tragaba, y como el slot ya
-                                # habia quedado marcado como disparado dos lineas antes, la
-                                # Revision Masiva programada no corria nunca y sin avisar.
-                                _sched_triggered[key] = ahora.date()
-                                _sched_save_triggered()
+                            if _sched_reclamar_slot("masivo", hora):
                                 root.after(0, lambda: cmd_iniciar_masivo())
             except Exception:
                 pass
@@ -3523,6 +3492,32 @@ def iniciar_interfaz(autostart_leads=False):
         tk.Label(tabs["dealers"],
                  text="🚧 Comparador Dealers — Próximamente",
                  bg=APP_BG_COLOR, fg=TEXT_PRIMARY, font=("Segoe UI", 14, "bold")).pack(padx=20, pady=40)
+
+    # ==========================================
+    # TAB: EXTRAER DEALERS (extractor)
+    # ==========================================
+    if BACKEND_OK and build_dealer_extractor_tab is not None:
+        build_dealer_extractor_tab(
+            make_scrollable_tab_container(tabs["extractor"]),
+            {
+                "APP_BG_COLOR": APP_BG_COLOR,
+                "CARD_BG_COLOR": CARD_BG_COLOR,
+                "BORDER_COLOR": BORDER_COLOR,
+                "TEXT_PRIMARY": TEXT_PRIMARY,
+                "TEXT_SECONDARY": TEXT_SECONDARY,
+                "BUTTON_INACTIVE": BUTTON_INACTIVE,
+                "BUTTON_ACTIVE": BUTTON_ACTIVE,
+                "BUTTON_HOVER": BUTTON_HOVER,
+            },
+        )
+    else:
+        tk.Label(
+            tabs["extractor"],
+            text="Extracción de dealers no disponible (backend no cargado).",
+            bg=APP_BG_COLOR,
+            fg=TEXT_PRIMARY,
+            font=("Segoe UI", 10),
+        ).pack(padx=20, pady=20)
 
 
     # ==========================================
@@ -4773,8 +4768,13 @@ def iniciar_interfaz(autostart_leads=False):
     # Créditos (footer discreto)
     footer_credit = Marco(main_col, bg=APP_BG_COLOR)
     footer_credit.pack(side="bottom", fill="x", pady=(0, 2))
-    tk.Label(footer_credit, text="Some Updates by Elian Zás", font=("Segoe UI", 7), bg=APP_BG_COLOR, fg="#8A6DB0").pack(side="right", padx=(0, 20))
-    tk.Label(footer_credit, text="Made by Ariel Melgratti", font=("Segoe UI", 8), bg=APP_BG_COLOR, fg="#D8B4FE").pack(expand=True)
+    tk.Label(
+        footer_credit,
+        text="Made by Ariel Melgratti & Elian Zás",
+        font=("Segoe UI", 8),
+        bg=APP_BG_COLOR,
+        fg="#D8B4FE",
+    ).pack(expand=True)
 
     # Inicializar y mostrar pestaña por defecto
     switch_tab("leads")
@@ -4919,6 +4919,12 @@ def iniciar_interfaz(autostart_leads=False):
     # Arranque automático (la abrió el Programador de tareas de Windows).
     if autostart_leads:
         def _autostart():
+            if _sched_marcar_ventana_actual("leads", scheduled_slot) is False:
+                log_message(
+                    "[INFO] El horario ya fue reclamado por otro scheduler; "
+                    "se omite el envío duplicado."
+                )
+                return
             try:
                 switch_tab("scheduler")
             except Exception:

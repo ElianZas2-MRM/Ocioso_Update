@@ -112,6 +112,21 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
         "não conseguimos concluir seu envio",
         "nao conseguimos concluir seu envio",
     )
+    _BRAZIL_RAQ_SEND_ERROR_PATTERNS = (
+        "não conseguimos concluir seu envio",
+        "nao conseguimos concluir seu envio",
+    )
+    _BRAZIL_RAQ_SEND_ERROR_COPY = (
+        "A bola bateu na trave, mas seguimos na estrada. "
+        "Não conseguimos concluir seu envio neste momento. "
+        "Tente novamente em alguns instantes."
+    )
+    _BRAZIL_RAQ_KNOWN_ISSUE_RESULT = (
+        "Envío fallido por un issue aleatorio conocido en Brasil (RAQ). "
+        "El formulario mostró el mensaje de error indicado. No se confirmó el envío "
+        "tras 3 intentos (1 inicial y 2 reintentos). Probá desde otro navegador o en "
+        "una ventana de incógnito; si el problema persiste, reportá el issue."
+    )
 
     # Marcadores de URL de los formularios GM hechos por DEV (NO los AEM): el iframe del
     # formulario SIEMPRE tiene un src que contiene uno de estos fragmentos. Cuando una landing
@@ -596,6 +611,8 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
                 return f"validación del form: {_det[:120]}"
         if "link issue typ" in t:
             return "link issue TYP"
+        if "issue aleatorio conocido en brasil (raq)" in t:
+            return "issue aleatorio conocido de envío en Brasil (RAQ), tras 3 intentos"
         if "error landing" in t or "404" in t:
             return "landing 404"
         if "ty page" in t or "confirmación ty" in t or "confirmacion ty" in t or "sin confirmaci" in t:
@@ -2607,29 +2624,19 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
 
     def _maybe_click_raq_cta(self, *urls):
         """Brasil RAQ (solicitar-contato / raq / raq-revamp): tiene una pantalla previa con un CTA
-        (#contact-by-form) que hay que clickear para llegar al formulario. Aplica tanto si el RAQ
-        viene dentro del iframe de una landing como si la URL del form se corre suelta.
+        que hay que clickear para llegar al formulario. Aplica tanto si el RAQ viene dentro del
+        iframe de una landing como si la URL del form se corre suelta. En /gm_front/form/raq hay
+        dos CTA "Solicitar Contato": se elige el de vehículos a combustión (href="#"), no el de
+        eléctricos que navega a otra URL.
         raq-eletricos NO tiene esa pantalla."""
-        blob = " ".join((u or "").lower() for u in urls)
-        if str(self.config.get("pais", "")).lower() not in ("brasil", "brazil", "br"):
-            return
-        if "raq" not in blob or "eletricos" in blob:
-            return
-        if not ("solicitar-contato" in blob or "gm_forms/raq" in blob or "raq-revamp" in blob):
-            return
-        try:
-            _btn = WebDriverWait(self.driver, 8).until(
-                EC.element_to_be_clickable((By.ID, "contact-by-form"))
-            )
-            self._scroll_element_into_view(_btn)
-            try:
-                _btn.click()
-            except Exception:
-                self.driver.execute_script("arguments[0].click();", _btn)
-            print("Click en #contact-by-form (RAQ Brasil)")
-            time.sleep(1.5)
-        except Exception as _e:
-            print(f"#contact-by-form no encontrado: {_e}")
+        from osocio.utils.brazil_raq_cta import click_brazil_raq_cta
+
+        click_brazil_raq_cta(
+            self.driver,
+            self.config.get("pais", ""),
+            urls,
+            log_cb=lambda message, _level="info": print(message),
+        )
 
     # Landing de eléctricos de Brasil: es a donde tiene que apuntar el CTA "Formulário"
     # de la card "Veículos elétricos" dentro del RAQ de solicitar-contato.
@@ -4551,12 +4558,21 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
 
     def _detect_event_id_error(self):
         """Detecta el cartel de error 'Lo siento / Ocurrió un inconveniente' (falta de event_id)."""
+        return any(
+            pattern in text.lower()
+            for text in self._visible_send_error_texts()
+            for pattern in self._EVENT_ID_PATTERNS
+        )
+
+    def _visible_send_error_texts(self):
+        """Lee el texto visible del documento y de los contenedores comunes de error."""
+        texts = []
         try:
-            page_text = self.driver.find_element(By.TAG_NAME, "body").text.lower()
+            page_text = self.driver.find_element(By.TAG_NAME, "body").text
+            if page_text:
+                texts.append(page_text)
         except Exception:
-            page_text = ""
-        if any(p in page_text for p in self._EVENT_ID_PATTERNS):
-            return True
+            pass
         try:
             popup_els = self.driver.find_elements(
                 By.CSS_SELECTOR,
@@ -4567,14 +4583,137 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
             for el in popup_els:
                 try:
                     if el.is_displayed():
-                        et = el.text.lower()
-                        if any(p in et for p in self._EVENT_ID_PATTERNS):
-                            return True
+                        text = el.text
+                        if text:
+                            texts.append(text)
                 except Exception:
                     continue
         except Exception:
             pass
+        return texts
+
+    @staticmethod
+    def _is_brazil_raq_form_url(form_url):
+        from urllib.parse import urlsplit
+
+        try:
+            parsed = urlsplit(str(form_url or "").strip())
+            return (
+                (parsed.hostname or "").lower() == "secure-developments.com"
+                and parsed.path.rstrip("/").lower()
+                == "/commonwealth/brasil/gm_forms/raq"
+            )
+        except ValueError:
+            return False
+
+    def _detect_brazil_raq_known_issue(self, expected_form_url):
+        if not self._is_brazil_raq_form_url(expected_form_url):
+            return False
+        for text in self._visible_send_error_texts():
+            folded = unicodedata.normalize("NFD", text.casefold())
+            folded = "".join(
+                char for char in folded if unicodedata.category(char) != "Mn"
+            )
+            if any(
+                pattern in folded
+                for pattern in self._BRAZIL_RAQ_SEND_ERROR_PATTERNS
+            ):
+                return True
         return False
+
+    @classmethod
+    def _brazil_raq_final_issue_result(cls):
+        return (
+            f"{cls._BRAZIL_RAQ_KNOWN_ISSUE_RESULT} "
+            f"Mensaje: «{cls._BRAZIL_RAQ_SEND_ERROR_COPY}»"
+        )
+
+    def _retry_brazil_raq_submission(
+        self,
+        form_data,
+        landing_url,
+        expected_form_url,
+        ss_counter,
+        use_iframe,
+        is_libro_reclamaciones,
+    ):
+        """Reload and refill the complete Brazil RAQ flow for its two extra attempts."""
+        form_inserto_name = ""
+        last_error = ""
+        for attempt in (2, 3):
+            self.frenar_si_pidieron_detener()
+            print(
+                f"  ↺ Issue conocido de Brasil RAQ: intento completo "
+                f"{attempt}/3 (recargando landing y formulario)..."
+            )
+            try:
+                self.driver.switch_to.default_content()
+                form_inserto_name = self.process_landing_page(
+                    landing_url,
+                    ss_counter,
+                    take_screenshot=False,
+                )
+                if use_iframe:
+                    retry_iframe = self.find_and_position_to_form(expected_form_url)
+                    if not retry_iframe:
+                        try:
+                            retry_iframe, _ = self._pick_gm_iframe(
+                                self.driver.find_elements(By.TAG_NAME, "iframe"),
+                                expected_url=expected_form_url,
+                            )
+                        except Exception:
+                            retry_iframe = None
+                    if not retry_iframe:
+                        raise RuntimeError(
+                            "no se encontró el iframe del RAQ tras recargar la landing"
+                        )
+                    retry_iframe_src = (
+                        retry_iframe.get_attribute("src") or expected_form_url
+                    )
+                    self._entrar_al_iframe(retry_iframe)
+                    self._maybe_click_raq_cta(landing_url, retry_iframe_src)
+                else:
+                    self.driver.switch_to.default_content()
+                    self._maybe_click_raq_cta(landing_url, expected_form_url)
+
+                self.wait_for_form_ready_in_iframe()
+                if is_libro_reclamaciones:
+                    form_completado_name = self._fill_libro_reclamaciones_direct(
+                        form_data
+                    )
+                else:
+                    form_completado_name = self.fill_form_fields(form_data)
+                filled_again = self._rellenar_si_form_se_reseteo(
+                    form_data, is_libro_reclamaciones
+                )
+                if filled_again:
+                    form_completado_name = filled_again
+                if self.screenshot_manager and self.config.get("capturas", True):
+                    try:
+                        self.screenshot_manager.take_form_screenshot(
+                            ss_counter,
+                            f"completado_intento{attempt}",
+                            full_page=True,
+                        )
+                    except Exception as screenshot_error:
+                        print(
+                            "  ⚠ No se pudo guardar la captura del reintento; "
+                            f"se continúa con el envío: {screenshot_error}"
+                        )
+
+                result_text, ty_page_name = self.submit_and_verify_form(
+                    ss_counter, expected_form_url
+                )
+                if ty_page_name is not None:
+                    return result_text, ty_page_name, form_inserto_name, ""
+                last_error = result_text or "sin confirmación del envío"
+            except DetenidoPorUsuario:
+                raise
+            except Exception as exc:
+                last_error = f"Error durante el intento {attempt}: {exc}"
+                print(f"  ⚠ {last_error}")
+
+        return "", None, form_inserto_name, last_error
 
     def _apply_row_color(self, sheet, row_index, is_ok, start_col=None,
                          form_coincide_col=None, form_coincide_ok=None, estado=None,
@@ -4795,11 +4934,15 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
             # como "Formulario sigue visible" en vez de como error de servidor. Por eso se
             # chequea durante la espera y se corta apenas aparece.
             _event_id_seen = [False]
+            _brazil_raq_issue_seen = [False]
 
             def _ty_or_event_id_error(d):
                 if _ty_visible(d):
                     return True
                 try:
+                    if self._detect_brazil_raq_known_issue(expected_form_url):
+                        _brazil_raq_issue_seen[0] = True
+                        return True
                     if self._detect_event_id_error():
                         _event_id_seen[0] = True
                         return True
@@ -4809,6 +4952,8 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
 
             try:
                 WebDriverWait(self.driver, 15).until(_ty_or_event_id_error)
+                if _brazil_raq_issue_seen[0]:
+                    raise TimeoutException("Brazil RAQ known send issue detected")
                 if _event_id_seen[0]:
                     raise TimeoutException("event_id error detectado durante la espera de TY")
                 result_text = "Lead enviado correctamente"
@@ -4816,6 +4961,15 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
                 time.sleep(1)
 
             except TimeoutException:
+                if _brazil_raq_issue_seen[0] or self._detect_brazil_raq_known_issue(
+                    expected_form_url
+                ):
+                    result_text = (
+                        "ERROR_BRAZIL_RAQ_KNOWN: "
+                        + self._BRAZIL_RAQ_SEND_ERROR_COPY
+                    )
+                    print(f" Error conocido de envío Brasil RAQ: {result_text}")
+                    return result_text, None
                 if _event_id_seen[0]:
                     result_text = "ERROR_EVENT_ID: Error de servidor al envío - formulario recargado automáticamente"
                     print(f" Error event_id detectado en página: {result_text}")
@@ -4832,6 +4986,13 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
                         print(f"Error capturando post_submit: {_pe}")
 
                 # Chequeo específico: error de event_id del servidor ("Lo siento / Ocurrió un inconveniente")
+                if self._detect_brazil_raq_known_issue(expected_form_url):
+                    result_text = (
+                        "ERROR_BRAZIL_RAQ_KNOWN: "
+                        + self._BRAZIL_RAQ_SEND_ERROR_COPY
+                    )
+                    print(f" Error conocido de envío Brasil RAQ: {result_text}")
+                    return result_text, None
                 if self._detect_event_id_error():
                     result_text = "ERROR_EVENT_ID: Error de servidor al envío - formulario recargado automáticamente"
                     print(f" Error event_id detectado en página: {result_text}")
@@ -5289,9 +5450,45 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
                                 print("  ↺ Re-ingreso doc Brasil via send_keys, reintentando envío...")
                                 result_text, ty_page_name = self.submit_and_verify_form(ss_counter, expected_form_url)
 
-                        # 5b2. Retry event_id: formulario recarga solo → rellenar sin recargar landing
+                        # 5b2. Este popup de Brasil RAQ requiere recargar landing, re-llenar y reenviar;
+                        # los demás errores event_id conservan su retry de recarga automática.
                         _event_id_retry_done = False
-                        if ty_page_name is None and isinstance(result_text, str) and result_text.startswith("ERROR_EVENT_ID:"):
+                        if (
+                            ty_page_name is None
+                            and isinstance(result_text, str)
+                            and result_text.startswith("ERROR_BRAZIL_RAQ_KNOWN:")
+                        ):
+                            _event_id_retry_done = True
+                            print(
+                                "  ↺ Issue conocido de Brasil RAQ detectado. "
+                                "Se harán hasta 2 reintentos completos adicionales."
+                            )
+                            (
+                                _retry_result,
+                                _retry_ty_page,
+                                _retry_form_inserto,
+                                _retry_error,
+                            ) = self._retry_brazil_raq_submission(
+                                form_data,
+                                landing_url,
+                                expected_form_url,
+                                ss_counter,
+                                use_iframe,
+                                _is_libro_reclamaciones,
+                            )
+                            if _retry_ty_page is not None:
+                                result_text = _retry_result
+                                ty_page_name = _retry_ty_page
+                                if _retry_form_inserto:
+                                    form_inserto_name = _retry_form_inserto
+                            else:
+                                result_text = self._brazil_raq_final_issue_result()
+                                ty_page_name = None
+                        elif (
+                            ty_page_name is None
+                            and isinstance(result_text, str)
+                            and result_text.startswith("ERROR_EVENT_ID:")
+                        ):
                             _event_id_retry_done = True
                             print("  ↺ Error event_id (intento 1). Esperando recarga automática del formulario...")
                             try:

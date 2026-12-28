@@ -27,6 +27,7 @@ from osocio.core.country_configs import COUNTRY_CONFIGS
 from osocio.core.screenshot_manager import ScreenshotManager
 
 from osocio.paths import RESULTS_DIR
+from osocio.utils.brazil_raq_cta import click_brazil_raq_cta
 from osocio.utils.scroll_dinamico import pre_scroll
 
 
@@ -55,7 +56,7 @@ _FAIL_FILL = PatternFill(fill_type="solid", fgColor="00FFC7CE")
 _EXTRA_FILL = PatternFill(fill_type="solid", fgColor="00FFEB9C")
 _MISSING_FILL = PatternFill(fill_type="solid", fgColor="00D9D2E9")
 _DUPLICATE_FILL = PatternFill(fill_type="solid", fgColor="00FFCC99")
-_NOTA_FILL = PatternFill(fill_type="solid", fgColor="00BDD7EE")
+_NOTA_FILL = PatternFill(fill_type="solid", fgColor="00FFEB9C")
 _OCULTO_FILL = PatternFill(fill_type="solid", fgColor="00FFB84D")  # naranja: relación con filas OCULTAS del Excel
 _HEADER_FILL = PatternFill(fill_type="solid", fgColor="007D4E9F")
 _HEADER_FONT = Font(color="00FFFFFF", bold=True)
@@ -110,6 +111,52 @@ def _is_placeholder(text):
 # ──────────────────────────────────────────────────────────────────────────────
 _TRAILING_PAREN_RE = re.compile(r"\(\s*[^()]*\d[^()]*\)\s*$")  # "(1000KM)" al final
 _PUNCT_STRIP_RE = re.compile(r"[\'’‘´`\.\,\-–—()\"]+")
+_BRAZIL_DISTANCE_PREFIX_RE = re.compile(
+    r"^\s*\(?\s*\d+(?:[.,]\d+)?\s*km\s*\)?\s*(?:[|:\-–—]\s*)?",
+    re.IGNORECASE,
+)
+
+
+def _normalize_dealer_name(text, country_name=None):
+    """Normaliza dealers; en Brasil ignora la distancia que el form antepone al nombre."""
+    value = str(text or "").strip()
+    if _is_brazil_country(country_name):
+        value = _BRAZIL_DISTANCE_PREFIX_RE.sub("", value, count=1)
+    return normalize_text(value)
+
+
+BRAZIL_DEALER_SAMPLE_PER_CITY = 3
+
+
+def _is_brazil_country(country_name):
+    return str(country_name or "").strip().lower() in ("brasil", "brazil", "br")
+
+
+def _sample_brazil_rows_by_city(rows, region_key, city_key, dealer_key):
+    """Keep up to three distinct Excel dealers per state/city, preserving first-seen order."""
+    groups_by_city = {}
+    city_order = []
+    for row in rows:
+        region = normalize_text(row.get(region_key, "")) if region_key else ""
+        city = normalize_text(row.get(city_key, "")) if city_key else ""
+        key = (region, city)
+        if key not in groups_by_city:
+            groups_by_city[key] = []
+            city_order.append(key)
+        groups_by_city[key].append(row)
+
+    sampled = []
+    for key in city_order:
+        seen_dealers = set()
+        for row in groups_by_city[key]:
+            dealer = _normalize_dealer_name(row.get(dealer_key, ""), "Brasil") if dealer_key else ""
+            if dealer in seen_dealers:
+                continue
+            seen_dealers.add(dealer)
+            sampled.append(row)
+            if len(seen_dealers) >= BRAZIL_DEALER_SAMPLE_PER_CITY:
+                break
+    return sampled
 
 
 def _canonical_dealer_name(text):
@@ -125,19 +172,30 @@ def _canonical_dealer_name(text):
     return re.sub(r"\s+", "", t)
 
 
-def match_dealer_names(excel_name, form_name):
+def match_dealer_names(excel_name, form_name, country_name=None):
     """Compara el nombre del Excel contra el texto real del form.
     Devuelve (match: bool, disclaimer: str|None):
-      - Coincidencia exacta (normalize_text) → (True, None)
+      - Coincidencia exacta normalizada → (True, None)
+      - En Brasil, ignora el prefijo de distancia en la opción del formulario.
       - Coincidencia solo tras sacar apóstrofes/comillas o un sufijo parentético numérico
         final → (True, "disclaimer explicando la diferencia menor")
       - Cualquier otra diferencia (más o menos contenido) → (False, None)
     """
-    excel_norm = normalize_text(excel_name)
-    form_norm = normalize_text(form_name)
+    excel_norm = _normalize_dealer_name(excel_name, country_name)
+    form_norm = _normalize_dealer_name(form_name, country_name)
     if not excel_norm or not form_norm:
         return False, None
     if excel_norm == form_norm:
+        if _is_brazil_country(country_name):
+            form_text = str(form_name or "")
+            form_text = _BRAZIL_DISTANCE_PREFIX_RE.sub("", form_text, count=1)
+            excel_text = str(excel_name or "")
+            if excel_text != form_text:
+                disclaimer = (
+                    "Dealer coincidente, pero el texto difiere en acentos, espacios o "
+                    f"mayúsculas — Excel: {excel_text!r} | Form: {form_text!r}"
+                )
+                return True, disclaimer
         return True, None
     excel_canon = _canonical_dealer_name(excel_name)
     form_canon = _canonical_dealer_name(form_name)
@@ -326,21 +384,21 @@ def _valid_options(select_element):
         return []
 
 
-def _find_option_by_text(select_element, text):
+def _find_option_by_text(select_element, text, country_name=None):
     """Busca la <option> cuyo texto matchea: exacto primero, y si no, solo tolerando
     diferencias menores (apóstrofes/comillas, sufijo numérico entre paréntesis) vía
     match_dealer_names — NO hace substring genérico: un nombre con contenido de más o de
     menos (ej. otro apellido agregado) NO debe considerarse el mismo dealer.
     Devuelve (option, disclaimer_o_None) o (None, None) si no hay match."""
-    target = normalize_text(text)
+    target = _normalize_dealer_name(text, country_name)
     if not target:
         return None, None
     options = _valid_options(select_element)
     for opt in options:
-        if normalize_text(opt.text) == target:
+        if _normalize_dealer_name(opt.text, country_name) == target:
             return opt, None
     for opt in options:
-        match, disclaimer = match_dealer_names(text, opt.text)
+        match, disclaimer = match_dealer_names(text, opt.text, country_name=country_name)
         if match:
             return opt, disclaimer
     return None, None
@@ -355,7 +413,9 @@ def _select_option(driver, select_element, option_element):
     )
 
 
-def _select_by_text_robust(driver, select_id, target_text, wait_for_option=False, timeout=None):
+def _select_by_text_robust(
+    driver, select_id, target_text, wait_for_option=False, timeout=None, country_name=None
+):
     """
     Selecciona la <option> cuyo texto matchea target_text en el <select> id=select_id,
     de forma resistente a stale elements y a selects dependientes que se repueblan
@@ -378,7 +438,7 @@ def _select_by_text_robust(driver, select_id, target_text, wait_for_option=False
         try:
             el = _get_select(driver, select_id, timeout=0.5)
             if el is not None:
-                opt, disclaimer = _find_option_by_text(el, target_text)
+                opt, disclaimer = _find_option_by_text(el, target_text, country_name=country_name)
                 if opt is not None:
                     text = opt.text.strip()
                     try:
@@ -676,7 +736,8 @@ def _select_is_effectively_empty(driver, select_id):
 
 
 def _select_level_with_retries(driver, select_id, target_text, log, level_label,
-                                retrigger_fn=None, reload_and_replay_fn=None, skip=False):
+                                retrigger_fn=None, reload_and_replay_fn=None, skip=False,
+                                country_name=None):
     """Selecciona una opción por texto, con UN reintento ante un "no encontrado" antes de
     darlo por real. Contra el form real (probado con LambdaTest y sitios de producción
     lentos/con red inestable) un dropdown dependiente a veces no termina de repoblarse en
@@ -696,7 +757,9 @@ def _select_level_with_retries(driver, select_id, target_text, log, level_label,
 
     `skip=True` (modo exclusión con "no encontrado" esperado) evita reintentar de más.
     Devuelve (found, text, disclaimer)."""
-    found, text, disclaimer = _select_by_text_robust(driver, select_id, target_text, wait_for_option=True)
+    found, text, disclaimer = _select_by_text_robust(
+        driver, select_id, target_text, wait_for_option=True, country_name=country_name
+    )
     if found or skip:
         return found, text, disclaimer
 
@@ -707,7 +770,9 @@ def _select_level_with_retries(driver, select_id, target_text, log, level_label,
     elif retrigger_fn:
         retrigger_fn()
     time.sleep(_LEVEL_RETRY_PAUSE)
-    return _select_by_text_robust(driver, select_id, target_text, wait_for_option=True)
+    return _select_by_text_robust(
+        driver, select_id, target_text, wait_for_option=True, country_name=country_name
+    )
 
 
 def _check_stop(stop_flag):
@@ -845,7 +910,6 @@ def handle_cookie_popups(driver):
 _LOAD_ERROR_KEYWORDS = (
     "ERROR AL CARGAR EL FORMULARIO", "ERRO AO CARREGAR O FORMULARIO", "ERROR LOADING THE FORM",
 )
-_LOAD_ERROR_MAX_RETRIES = 2  # tope acotado: recargar de más no es gratis (vuelve a pisar los pasos ya avanzados)
 
 
 def _page_shows_load_error(driver):
@@ -858,6 +922,26 @@ def _page_shows_load_error(driver):
         return False
     normalized = normalize_text(text)
     return any(k in normalized for k in _LOAD_ERROR_KEYWORDS)
+
+
+def _recover_form_load_error(driver, reload_fn, log, stop_flag=None):
+    """Keep reopening a transient error page until it clears or the user stops the run."""
+    attempt = 0
+    while _page_shows_load_error(driver):
+        _check_stop(stop_flag)
+        if reload_fn is None:
+            raise RuntimeError(
+                "Se detectó un error de carga del formulario, pero no hay una acción de recarga configurada."
+            )
+        attempt += 1
+        log(
+            f"  Error de carga del formulario; recarga automática {attempt}. "
+            "La fila se retomará automáticamente (Detener cancela la recuperación).",
+            "warn",
+        )
+        driver.switch_to.default_content()
+        reload_fn()
+    return attempt
 
 
 def tiene_espacios_de_mas(url):
@@ -882,7 +966,10 @@ def _avisar_espacios_en_iframe(iframe, log):
         pass
 
 
-def open_target(driver, url_mode, landing_url="", form_url="", page_ready_timeout=30, log_cb=None):
+def open_target(
+    driver, url_mode, landing_url="", form_url="", page_ready_timeout=30, log_cb=None, stop_flag=None,
+    country_name=None,
+):
     """Abre el form real, igual criterio que 'Envío de Leads':
     - url_mode='landing_form': abre la landing y hace el chequeo DENTRO de ella — espera
       activamente a que aparezca el iframe del form (con reintento + pre-scroll para
@@ -892,8 +979,8 @@ def open_target(driver, url_mode, landing_url="", form_url="", page_ready_timeou
     - url_mode='solo_forms': abre form_url directamente (sin landing) — para cuando la URL
       configurada es la del formulario suelto (secure/stage/revise).
     En ambos casos cierra popups de cookies antes y después de entrar al form.
-    Si la página/iframe muestra un mensaje de error de carga del form, recarga y reintenta
-    hasta _LOAD_ERROR_MAX_RETRIES veces antes de darlo por perdido.
+    Si la página/iframe muestra un mensaje de error de carga, sigue recargando con espera
+    creciente hasta que desaparezca o el usuario detenga la comparación.
     Devuelve True si terminó sobre el contexto del form (o su iframe)."""
     log = log_cb or (lambda *_a, **_k: None)
 
@@ -928,17 +1015,10 @@ def open_target(driver, url_mode, landing_url="", form_url="", page_ready_timeou
             driver.switch_to.frame(iframe)
             handle_cookie_popups(driver)
 
-    for attempt in range(_LOAD_ERROR_MAX_RETRIES + 1):
-        _open_once()
-        if not _page_shows_load_error(driver):
-            return True
-        if attempt < _LOAD_ERROR_MAX_RETRIES:
-            # Pausa creciente (4s, 8s): una caída del sitio de un par de segundos no
-            # alcanzaba a resolverse con 1.5s fijos entre reintentos.
-            pausa = 4 * (attempt + 1)
-            log(f"  El form mostró un error de carga, recargando en {pausa}s (intento {attempt + 2}/{_LOAD_ERROR_MAX_RETRIES + 1})...", "warn")
-            driver.switch_to.default_content()
-            time.sleep(pausa)
+    _check_stop(stop_flag)
+    _open_once()
+    _recover_form_load_error(driver, _open_once, log, stop_flag=stop_flag)
+    click_brazil_raq_cta(driver, country_name, (landing_url, form_url), log_cb=log)
     return True
 
 
@@ -1240,6 +1320,7 @@ def compare_dealers(
     expect_absent=False,
     has_dealer=True,
     reload_cb=None,
+    country_name=None,
 ):
     """
     rows: filas del Excel ya filtradas (dicts, ver read_excel_rows/filter_rows).
@@ -1279,17 +1360,26 @@ def compare_dealers(
     region_key = column_map.get("region")
     city_key = column_map.get("city")
     dealer_key = column_map.get("dealer") if has_dealer else None
+    brazil_dealer_sample = (
+        _is_brazil_country(country_name)
+        and not expect_absent
+        and has_city
+        and has_dealer
+        and bool(city_key)
+        and bool(dealer_key)
+    )
+    if brazil_dealer_sample:
+        rows = _sample_brazil_rows_by_city(rows, region_key, city_key, dealer_key)
+        log(
+            f"Brasil: comparando hasta {BRAZIL_DEALER_SAMPLE_PER_CITY} dealers por ciudad; "
+            "diferencias de dealer se informarán como nota.",
+            "info",
+        )
 
     results = []
     models_to_run = list(models) if (model_field_id and models) else [None]
     total = len(rows) * len(models_to_run)
     counter = 0
-    # Presupuesto de hasta 2 reload+retomar por corrida ante el error de carga del form
-    # (no por fila): cada vez que aparece, mientras queden intentos, se recarga y se sigue
-    # con el mismo dealer (no se salta ninguno); agotado el presupuesto, si vuelve a
-    # aparecer más adelante esa fila se omite y se sigue hasta el final.
-    load_error_reload_attempts_left = _LOAD_ERROR_MAX_RETRIES
-
     for model_text in models_to_run:
         if model_text:
             _check_stop(stop_flag)
@@ -1318,9 +1408,15 @@ def compare_dealers(
         # si son iguales, el select de dealer ya tiene la lista cargada y se elige directo.
         cur_region = None
         cur_city = None
+        missing_city_keys = set()
 
-        for row in rows:
-            counter += 1
+        row_index = 0
+        retrying_row = False
+        while row_index < len(rows):
+            row = rows[row_index]
+            if not retrying_row:
+                counter += 1
+            retrying_row = False
             _check_stop(stop_flag)
 
             region_text = row.get(region_key, "") if has_region else ""
@@ -1340,63 +1436,17 @@ def compare_dealers(
                 label = " · ".join(_partes) or f"Fila {row.get('__row__')}"
                 progress_cb(counter, total, f"Modelo {model_text} · {label}" if model_text else label)
 
+            brazil_city_key = (normalize_text(region_text), normalize_text(city_text))
+            if brazil_dealer_sample and city_text and brazil_city_key in missing_city_keys:
+                row_index += 1
+                continue
+
             if _page_shows_load_error(driver):
-                if load_error_reload_attempts_left > 0:
-                    # Todavía queda presupuesto de reload en esta corrida: se recarga y se
-                    # retoma desde este mismo dealer (no se salta ninguno) — el resto del
-                    # cuerpo del loop sigue de largo y procesa esta fila normalmente. Si el
-                    # error vuelve a aparecer más adelante, se gasta otro intento del mismo
-                    # presupuesto (hasta _LOAD_ERROR_MAX_RETRIES en total para toda la corrida).
-                    load_error_reload_attempts_left -= 1
-                    log(f"  El form mostró el error de carga durante la comparación — "
-                        f"recargando y retomando desde este dealer... "
-                        f"(quedan {load_error_reload_attempts_left} intento(s) en esta corrida)", "warn")
-                    if reload_cb:
-                        try:
-                            reload_cb()
-                            if model_text:
-                                _select_model(driver, model_field_id, model_text)
-                        except StopRequested:
-                            raise
-                        except Exception as e:  # noqa: BLE001
-                            log(f"  No se pudo recargar el form: {e}", "err")
-                        cur_region = None
-                        cur_city = None
-                else:
-                    # Ya se gastaron los reintentos de esta corrida: esta fila se omite
-                    # (queda en FAIL) y se sigue con las siguientes hasta terminar el análisis,
-                    # en vez de recargar una y otra vez. "Reintentar fallidos" la vuelve a
-                    # tomar sola más adelante.
-                    log(f"  El form volvió a mostrar el error de carga — se omite esta fila "
-                        f"(Fila {row.get('__row__')}) y se sigue con las demás.", "warn")
-                    result = {
-                        "status": "FAIL",
-                        "modelo": model_text or "",
-                        "region": region_text,
-                        "city": city_text,
-                        "dealer": dealer_text,
-                        "dealer_position": None,
-                        "city_position": None,
-                        "extra_results": {},
-                        "fails": ["Error de carga del formulario — fila omitida (reintentá con "
-                                  "'Reintentar fallidos')"],
-                        "fila": row.get("__row__"),
-                        "name_disclaimer": None,
-                        "detalle_info": "",
-                        "region_found": False,
-                        "city_found": False,
-                        "dealer_found": False,
-                        "load_error_skip": True,
-                    }
-                    if screenshot_cb is not None:
-                        try:
-                            screenshot_cb(result)
-                        except StopRequested:
-                            raise
-                        except Exception as e:  # noqa: BLE001
-                            log(f"  Error tomando captura: {e}", "err")
-                    results.append(result)
-                    continue
+                _recover_form_load_error(driver, reload_cb, log, stop_flag=stop_flag)
+                if model_text:
+                    _select_model(driver, model_field_id, model_text)
+                cur_region = None
+                cur_city = None
 
             fails = []
             # True si el fallo es "esto no está en el form" (región/ciudad/dealer no
@@ -1513,7 +1563,7 @@ def compare_dealers(
                     dealer_found, _, name_disclaimer = _select_level_with_retries(
                         driver, level_ids["dealer"], dealer_text, log, "Dealer",
                         retrigger_fn=_retrigger_parent, reload_and_replay_fn=_reload_for_dealer,
-                        skip=expect_absent)
+                        skip=expect_absent, country_name=country_name)
                     if dealer_found:
                         log(f"  Dealer: {dealer_text}"
                             + (f"  ⚠ {name_disclaimer}" if name_disclaimer else ""), "ok")
@@ -1575,6 +1625,34 @@ def compare_dealers(
                 fails.append(f"Error inesperado: {e}")
                 log(f"  Error: {e}", "err")
 
+            if _page_shows_load_error(driver):
+                _recover_form_load_error(driver, reload_cb, log, stop_flag=stop_flag)
+                if model_text:
+                    _select_model(driver, model_field_id, model_text)
+                cur_region = None
+                cur_city = None
+                retrying_row = True
+                log(f"  Se retomará la fila {row.get('__row__')} desde el inicio.", "info")
+                continue
+
+            if brazil_dealer_sample and city_text and not city_found:
+                missing_city_keys.add(brazil_city_key)
+
+            if (
+                brazil_dealer_sample
+                and status == "MISSING"
+                and city_found
+                and dealer_text
+                and not dealer_found
+                and fails == [f"Dealer '{dealer_text}' no encontrado"]
+            ):
+                status = "NOTA"
+                fails = []
+                detalle_info = (
+                    f"Dealer de muestra '{dealer_text}' no aparece para {city_text}; "
+                    "en Brasil la lista depende del radio/ubicación."
+                )
+
             result = {
                 "status": status,
                 "modelo": model_text or "",
@@ -1610,6 +1688,7 @@ def compare_dealers(
             # daba más falsos FAIL que FASE 2, que de rebote le da ese respiro al tomar
             # capturas entre fila y fila.
             time.sleep(0.4)
+            row_index += 1
 
     return results
 
@@ -1628,6 +1707,7 @@ def find_extra_dealers(
     hidden_rows_data=None,
     model_field_id=None,
     models=None,
+    country_name=None,
 ):
     """
     Recorre las combinaciones del nivel superior presentes en el Excel y reporta:
@@ -1651,6 +1731,7 @@ def find_extra_dealers(
     region_key = column_map.get("region")
     city_key = column_map.get("city")
     dealer_key = column_map.get("dealer")
+    is_brazil = _is_brazil_country(country_name)
 
     def _build_expected_maps(source_rows):
         """Indexa (regiones, ciudades_por_región, dealers_por_región_ciudad, canon_dealers,
@@ -1676,7 +1757,9 @@ def find_extra_dealers(
                 cities_by_region.setdefault(norm_reg, set()).add(norm_city)
                 orig_city[norm_city] = city_val
             if has_dealer and dealer_val:
-                dealers_by_rc.setdefault((norm_reg, norm_city), set()).add(normalize_text(dealer_val))
+                dealers_by_rc.setdefault((norm_reg, norm_city), set()).add(
+                    _normalize_dealer_name(dealer_val, country_name)
+                )
                 dealer_canon_by_rc.setdefault((norm_reg, norm_city), {})[
                     _canonical_dealer_name(dealer_val)
                 ] = dealer_val
@@ -1703,7 +1786,7 @@ def find_extra_dealers(
         seen_in_form = {}
         extras, notas, ocultos = [], [], []
         for text in option_texts:
-            norm = normalize_text(text)
+            norm = _normalize_dealer_name(text, country_name)
             seen_in_form.setdefault(norm, []).append(text)
             if norm in expected_norm:
                 continue
@@ -1893,11 +1976,31 @@ def find_extra_dealers(
         # --------------------------------------------------------------------------
         def _append_dealer_classification(option_texts, key, reg_orig_text, city_orig_text):
             duplicated, extras, notas, ocultos = _classify_dealer_options(option_texts, key)
-            for text in extras:
-                log(f"  EXTRA DEALER: {text} ({reg_orig_text} / {city_orig_text})", "warn")
+            if is_brazil and not option_texts:
+                log(f"  SIN CONCESIONARIAS: {reg_orig_text} / {city_orig_text}", "err")
                 extra_results.append({
-                    "status": "EXTRA", "region": reg_orig_text, "city": city_orig_text, "dealer": text,
-                    "fails": [f"Dealer extra para '{reg_orig_text} / {city_orig_text}'".strip(" /")],
+                    "status": "FAIL",
+                    "region": reg_orig_text,
+                    "city": city_orig_text,
+                    "dealer": "",
+                    "fails": [f"No hay concesionarias disponibles para '{reg_orig_text} / {city_orig_text}'".strip(" /")],
+                })
+            for text in extras:
+                dealer_status = "NOTA" if is_brazil else "EXTRA"
+                if is_brazil:
+                    log(
+                        f"  NOTA DEALER: {text} ({reg_orig_text} / {city_orig_text}) "
+                        "— listado variable por radio/ubicación",
+                        "info",
+                    )
+                else:
+                    log(f"  EXTRA DEALER: {text} ({reg_orig_text} / {city_orig_text})", "warn")
+                extra_results.append({
+                    "status": dealer_status, "region": reg_orig_text, "city": city_orig_text, "dealer": text,
+                    "fails": [
+                        f"Dealer listado por proximidad/radio; no necesariamente declarado en el Excel"
+                        if is_brazil else f"Dealer extra para '{reg_orig_text} / {city_orig_text}'".strip(" /")
+                    ],
                 })
             for text in ocultos:
                 log(f"  OCULTO DEALER: {text} ({reg_orig_text} / {city_orig_text}) — solo en fila(s) que no se ven (ocultas/filtradas)", "warn")
@@ -1916,7 +2019,9 @@ def find_extra_dealers(
                     f"({reg_orig_text} / {city_orig_text})", "info")
                 extra_results.append({
                     "status": "NOTA", "region": reg_orig_text, "city": city_orig_text, "dealer": excel_orig,
-                    "fails": [], "name_disclaimer": match_dealer_names(excel_orig, text)[1],
+                    "fails": [], "name_disclaimer": match_dealer_names(
+                        excel_orig, text, country_name=country_name
+                    )[1],
                 })
 
         if has_dealer:
@@ -2233,7 +2338,7 @@ def zip_screenshots(screenshot_paths, output_zip_path):
 # Export a Excel (PASS verde / FAIL rojo / EXTRA amarillo / MISSING violeta)
 # ──────────────────────────────────────────────────────────────────────────────
 _RESULTS_HEADERS = ["Estado", "URL Landing", "URL Form", "Modelo", "Región", "Ciudad", "Posición Ciudad",
-                    "Dealer", "Posición Dealer", "Detalle", "Nota Nombre", "Fila Excel"]
+                    "Dealer", "Posición Dealer", "Detalle", "Comentario", "Fila Excel"]
 
 _RESULTS_COL_WIDTHS = {1: 10, 2: 45, 3: 45, 4: 16, 5: 22, 6: 22, 7: 16, 8: 30, 9: 16, 10: 50, 11: 55, 12: 10}
 
@@ -2241,8 +2346,8 @@ _RESULTS_COL_WIDTHS = {1: 10, 2: 45, 3: 45, 4: 16, 5: 22, 6: 22, 7: 16, 8: 30, 9
 # aparte de FAIL: los tres significan "el form no coincide con el Excel". Se mantienen como
 # etiqueta y color propios en la hoja de resultados (dicen QUÉ tipo de fallo es), pero suman
 # a un único total de FAIL. OCULTO y NOTA quedan afuera a propósito: el primero es un
-# problema del Excel (fila oculta/filtrada) y el segundo un dealer que sí está, solo escrito
-# distinto en detalles menores.
+# problema del Excel (fila oculta/filtrada) y NOTA agrupa las variaciones de nombres y el
+# listado variable de dealers por proximidad en Brasil.
 _FAIL_STATUSES = ("FAIL", "MISSING", "EXTRA", "DUPLICADO")
 
 _STATUS_FILL_BY_NAME = {
@@ -2454,8 +2559,8 @@ def export_results_excel(results, output_path=None, pais="", hidden_rows=None, h
     # su etiqueta y su color en la hoja de resultados — el tipo de fallo es justo lo que
     # dice qué hay que ir a mirar (falta un dealer / sobra / está repetido).
     # OCULTO y NOTA quedan FUERA del total: no son fallos del form. OCULTO es un dealer
-    # correcto cuya fila del Excel está oculta o filtrada (problema del Excel), y NOTA es
-    # un dealer que SÍ está, solo con el nombre escrito distinto en detalles menores.
+    # correcto cuya fila del Excel está oculta o filtrada (problema del Excel), y NOTA
+    # incluye diferencias menores de nombre y dealers variables por proximidad en Brasil.
     _add("🔴 FAIL (total) — todo lo que no coincide", total_fail, "status:FAIL")
     _add("     🔴 FAIL — está en el form pero algo no coincide", counts.get("FAIL", 0), "status:FAIL")
     _add("     🟣 MISSING — declarado en el Excel pero no está en el form", counts.get("MISSING", 0), "status:MISSING")
@@ -2464,7 +2569,7 @@ def export_results_excel(results, output_path=None, pais="", hidden_rows=None, h
     _add()
     _add("No cuentan como fallo del form:", "", "plain")
     _add("🟠 OCULTO — declarado solo en filas que no se ven (ver hoja 'Ocultos')", len(hidden_related), "status:OCULTO")
-    _add("🔷 NOTA — dealer del form no está en el Excel, solo difiere en nombre", counts.get("NOTA", 0), "status:NOTA")
+    _add("🔷 NOTA — diferencia menor de nombre o dealer variable por proximidad (Brasil)", counts.get("NOTA", 0), "status:NOTA")
     _add("⚠ PASS con nombre distinto en detalles menores", disclaimer_count, "plain")
 
     # Desglose por modelo: mismo resumen PASS/FAIL/etc. pero por modelo, para ver de un

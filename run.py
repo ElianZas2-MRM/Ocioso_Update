@@ -81,11 +81,11 @@ def _run_country(country_name, environment, headless=False, enviar_email=True, i
     )
 
 
-def _run_autonomous(once=False):
+def _run_autonomous(once=False, schedule_slot=None):
     if once:
         from osocio.autonomous_runner import run_once
 
-        return run_once()
+        return run_once(schedule_slot=schedule_slot)
 
     from osocio.autonomous_runner import main as autonomous_main
 
@@ -117,6 +117,8 @@ def _parse_args():
     parser.add_argument("--autostart-leads", action="store_true",
                         help="Abre la app y dispara solo el envío de leads programado "
                              "(lo usa el Programador de tareas de Windows)")
+    parser.add_argument("--schedule-slot", default=None,
+                        help="Horario HH:MM de la tarea programada que inició esta ejecución")
     parser.add_argument("--excel-suffix", dest="excel_suffix", default="",
                         help="Variante del Excel del mercado (ej. _T3 para formularios 2.0 de AEM)")
     parser.add_argument("--run-country", dest="country_name", help="Ejecuta un país puntual sin abrir la UI")
@@ -183,7 +185,7 @@ if __name__ == "__main__":
     if not bs_type:
         _ensure_drivers(show_ui=not (args.autonomous or args.country_name))
     if args.autonomous:
-        _run_autonomous(once=args.once)
+        _run_autonomous(once=args.once, schedule_slot=args.schedule_slot)
     elif bs_type:
         if not args.lt_pais:
             print("Error: --run-browserstack requiere también --pais <nombre_país>")
@@ -200,7 +202,10 @@ if __name__ == "__main__":
             excel_suffix=args.excel_suffix,
         )
     else:
-        iniciar_interfaz(autostart_leads=args.autostart_leads)
+        iniciar_interfaz(
+            autostart_leads=args.autostart_leads,
+            scheduled_slot=args.schedule_slot,
+        )
     #python "E:\Ariel\Scripts\Form GDCP\Form_Automation_Project\run.py"
     
     # venv   cd "E:\Ariel\Scripts\Form GDCP\Form_Automation_Project"

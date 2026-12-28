@@ -59,6 +59,8 @@ Al abrir, vas a ver la barra superior con el logo, el campo de **Email destinata
 
 Es la pestaña principal: rellena y envía los formularios reales usando los Excels de datos generados.
 
+Para el formulario **RAQ de Brasil** (`gm_forms/raq`), si aparece el mensaje conocido *“Não conseguimos concluir seu envio neste momento”*, la app recarga la landing, vuelve a completar el formulario y hace hasta **2 reintentos adicionales** (3 intentos en total). Si ninguno se confirma, la fila queda como error y el resultado/email indican que es el issue aleatorio conocido, incluyen el texto del popup y sugieren probar otro navegador o incógnito y reportarlo si persiste. Aplica tanto al envío manual como al programado.
+
 ![Envío de Leads](docs/screenshots/01_envio_de_leads.png)
 
 **Paso a paso:**
@@ -500,6 +502,16 @@ La parte de abajo de la pestaña, con el cuadro de URLs y la barra de acciones:
 ![Generar Excels — parte inferior](docs/screenshots/41_generar_excels_abajo.png)
 
 ---
+
+## Pestaña: Extraer Dealers Brasil
+
+Exporta a Excel los catálogos de regiones, ciudades y dealers de los formularios brasileños soportados. Está en **Herramientas → Extraer Dealers Brasil**, separada de **Comparar Dealers vs Form**.
+
+1. Elegí el origen **GM Forms**, **GM Front** o ambos.
+2. Para GM Front, elegí el navegador local que se usará para consultar el catálogo.
+3. Apretá **Extraer Dealers** y seleccioná dónde guardar el Excel.
+
+Se extraen los tres formularios disponibles (Spark EUV, Blazer EV y RAQ Elétricos). El Excel resultante incluye IDs y nombres, con una pestaña por formulario y por origen cuando se extraen ambos. Después podés elegir ese archivo manualmente en **Comparar Dealers vs Form**.
 
 ## Pestaña: Comparar Dealers vs Form
 

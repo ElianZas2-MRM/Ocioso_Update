@@ -37,6 +37,7 @@ from osocio.core.dealer_comparator_runner import (
     StopRequested,
     _get_select,
     _locate_form_iframe,
+    _page_shows_load_error,
     advance_to_selects,
     banner_lines_for_result,
     capture_dropdown_evidence,
@@ -55,6 +56,10 @@ from osocio.core.dealer_comparator_runner import (
     resolve_column,
     resolve_model_field_id,
     select_purchase_mode,
+)
+from osocio.utils.brazil_dealer_extractor import (
+    find_catalog_sheet_for_url,
+    parse_brazil_form_url,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -250,6 +255,9 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         "field_check_widgets": [],
         "modal": None,
         "expect_absent": False,
+        "filtered_rows_by_form": {},
+        "hidden_rows_by_form": {},
+        "hidden_filtered_by_form": {},
         # form_url -> {"pair_dir", "export_path", "landing_url", "url_mode"} de la última
         # corrida completa, para que "Reintentar fallidos" sepa dónde escribir sin repetir
         # toda la corrida.
@@ -1203,7 +1211,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         )
         return None if ok else msg
 
-    def _load_and_filter_excel():
+    def _load_and_filter_excel(sheet_name=None):
         excel_path = excel_path_var.get().strip()
         if not excel_path or not os.path.exists(excel_path):
             raise ValueError("Seleccioná un Excel de dealers válido.")
@@ -1212,7 +1220,11 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         except ValueError:
             raise ValueError("La fila de encabezado debe ser un número.")
 
-        headers, rows = read_excel_rows(excel_path, header_row=header_row)
+        headers, rows = read_excel_rows(
+            excel_path,
+            header_row=header_row,
+            sheet_name=sheet_name,
+        )
         state["headers"] = headers
         state["rows"] = rows
 
@@ -1237,7 +1249,11 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         state["hidden_filtered"] = []
         try:
             # dict {nº fila: 'filtrada' | 'oculta'}
-            hidden = detect_hidden_rows(excel_path, header_row=header_row)
+            hidden = detect_hidden_rows(
+                excel_path,
+                header_row=header_row,
+                sheet_name=sheet_name,
+            )
             state["hidden_rows"] = hidden
             hidden_in_filter = [r for r in filtered if r.get("__row__") in hidden]
             if hidden_in_filter:
@@ -1271,7 +1287,11 @@ def build_dealer_comparator_tab(tab_frame, ctx):
 
         # Disclaimer de columnas OCULTAS en el Excel de dealers.
         try:
-            hidden_cols = detect_hidden_columns(excel_path, header_row=header_row)
+            hidden_cols = detect_hidden_columns(
+                excel_path,
+                header_row=header_row,
+                sheet_name=sheet_name,
+            )
             state["hidden_columns"] = hidden_cols
             if hidden_cols:
                 cols_txt = ", ".join(
@@ -1494,7 +1514,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                 status_lbl.config(text=f"{cur}/{total} — {label_txt}")
             root.after(0, _apply)
 
-        def _set_complete(ok, counts, detenido=False, error_msg=None, load_error_count=0, disclaimer_count=0):
+        def _set_complete(ok, counts, detenido=False, error_msg=None, disclaimer_count=0):
             def _apply():
                 if not modal.winfo_exists():
                     return
@@ -1536,13 +1556,6 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                     resumen += f"\nTotal chequeado: {_total}"
                     if sufijo:
                         resumen += sufijo
-                    if load_error_count:
-                        # El form tiró su pantalla de error de carga durante la corrida — ya se
-                        # reintentó una vez y se omitieron estas filas para no colgar el resto
-                        # del análisis. Se avisa acá porque son FAIL "artificiales" (del sitio,
-                        # no del dealer) que con un segundo intento capaz sí pasan.
-                        resumen += (f"\n⚠ {load_error_count} fila(s) se omitieron por el error de "
-                                    f"carga del form — probá 'Reintentar fallidos' en unos minutos.")
                     summary_lbl.config(text=resumen, justify="left")
                 except Exception as ui_err:  # noqa: BLE001
                     LOGGER.warning("Error actualizando modal de resultados: %s", ui_err)
@@ -1585,6 +1598,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
 
     def refresh_execute_state():
         if state.get("running"):
+            btn_run.config(state="disabled", bg=BTN_INACTIVE, fg="#9B86B5", cursor="arrow")
             return
         if _tiene_datos_minimos():
             btn_run.config(state="normal", bg=EXECUTE_BG, fg=EXECUTE_FG, cursor="hand2")
@@ -1595,19 +1609,6 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         """Corre en el hilo principal, ANTES de abrir el modal de ejecución. Si algo está mal
         (Excel no seleccionado, columna faltante, URL vacía) tira ValueError con el motivo y
         nunca se llega a abrir el modal — así un error de tipeo no deja la pestaña bloqueada."""
-        headers, filtered_rows = _load_and_filter_excel()
-        ui_log(f"Excel cargado: {len(state['rows'])} filas, {len(filtered_rows)} tras filtro.", "info")
-        if not filtered_rows:
-            raise ValueError("No hay filas para comparar después del filtro.")
-
-        column_map = _column_map()
-        if has_dealer_var.get() and not column_map["dealer"]:
-            raise ValueError(f"No se encontró la columna de dealer '{col_dealer_var.get()}' en el Excel.")
-        if has_region_var.get() and not column_map["region"]:
-            raise ValueError(f"No se encontró la columna de región '{col_region_var.get()}' en el Excel.")
-        if has_city_var.get() and not column_map["city"]:
-            raise ValueError(f"No se encontró la columna de ciudad '{col_city_var.get()}' en el Excel.")
-
         # Pares (landing, form) del Excel de URLs, ya filtrados a URLs reales por
         # _read_url_pairs_from_excel; acá se descartan duplicados exactos para no generar
         # dos carpetas de reporte idénticas.
@@ -1624,7 +1625,107 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         if not url_pairs:
             raise ValueError("Ingresá al menos una URL de form en el bloque de URLs.")
 
-        return filtered_rows, column_map, url_pairs
+        form_urls = list(dict.fromkeys(form_url for _landing, form_url in url_pairs))
+        catalog_sheet_map = {}
+        if state.get("pais") == "Brasil":
+            from openpyxl import load_workbook
+
+            excel_path = excel_path_var.get().strip()
+            catalog_book = load_workbook(excel_path, read_only=True, data_only=True)
+            try:
+                sheet_names = catalog_book.sheetnames
+            finally:
+                catalog_book.close()
+
+            for form_url in form_urls:
+                try:
+                    parse_brazil_form_url(form_url)
+                except ValueError:
+                    continue
+                sheet_name = find_catalog_sheet_for_url(form_url, sheet_names)
+                if sheet_name:
+                    catalog_sheet_map[form_url] = sheet_name
+
+            if catalog_sheet_map and len(catalog_sheet_map) != len(form_urls):
+                missing = [
+                    form_url for form_url in form_urls
+                    if form_url not in catalog_sheet_map
+                ]
+                raise ValueError(
+                    "El Excel tiene catálogos por formulario, pero falta una pestaña para "
+                    f"estas URLs: {', '.join(missing)}. Volvé a extraer los dealers."
+                )
+
+        filtered_rows_by_form = {}
+        hidden_rows_by_form = {}
+        hidden_filtered_by_form = {}
+        if catalog_sheet_map:
+            select_excel_filter_mode("no_filter")
+            filter_col_var.set("")
+            filter_value_var.set("")
+            condition_mode_var.set("Incluir")
+            first_headers = None
+            first_rows = None
+            first_filtered = None
+            first_hidden = {}
+            first_hidden_filtered = []
+            for form_url in form_urls:
+                sheet_name = catalog_sheet_map[form_url]
+                headers, filtered = _load_and_filter_excel(sheet_name=sheet_name)
+                if not filtered:
+                    raise ValueError(f"La pestaña '{sheet_name}' no tiene dealers para comparar.")
+                rows_for_sheet = list(state["rows"])
+                filtered_rows_by_form[form_url] = filtered
+                hidden_rows_by_form[form_url] = dict(state.get("hidden_rows") or {})
+                hidden_filtered_by_form[form_url] = list(state.get("hidden_filtered") or [])
+                if first_headers is None:
+                    first_headers = headers
+                    first_rows = rows_for_sheet
+                    first_filtered = filtered
+                    first_hidden = dict(state.get("hidden_rows") or {})
+                    first_hidden_filtered = list(state.get("hidden_filtered") or [])
+                ui_log(
+                    f"Catálogo '{sheet_name}': {len(filtered)} dealers para {form_url}.",
+                    "info",
+                )
+
+            headers = first_headers
+            filtered_rows = first_filtered
+            state["headers"] = headers
+            state["rows"] = first_rows
+            state["filtered_rows"] = filtered_rows
+            state["hidden_rows"] = first_hidden
+            state["hidden_filtered"] = first_hidden_filtered
+            state["filtered_rows_by_form"] = filtered_rows_by_form
+            state["hidden_rows_by_form"] = hidden_rows_by_form
+            state["hidden_filtered_by_form"] = hidden_filtered_by_form
+            column_map = {
+                "region": resolve_column(headers, "Región"),
+                "city": resolve_column(headers, "Ciudad"),
+                "dealer": resolve_column(headers, "Dealer"),
+            }
+        else:
+            headers, filtered_rows = _load_and_filter_excel()
+            ui_log(
+                f"Excel cargado: {len(state['rows'])} filas, "
+                f"{len(filtered_rows)} tras filtro.",
+                "info",
+            )
+            if not filtered_rows:
+                raise ValueError("No hay filas para comparar después del filtro.")
+            column_map = _column_map()
+            state["filtered_rows_by_form"] = {}
+            state["hidden_rows_by_form"] = {}
+            state["hidden_filtered_by_form"] = {}
+
+        if has_dealer_var.get() and not column_map["dealer"]:
+            raise ValueError(f"No se encontró la columna de dealer '{col_dealer_var.get()}' en el Excel.")
+        if has_region_var.get() and not column_map["region"]:
+            raise ValueError(f"No se encontró la columna de región '{col_region_var.get()}' en el Excel.")
+        if has_city_var.get() and not column_map["city"]:
+            raise ValueError(f"No se encontró la columna de ciudad '{col_city_var.get()}' en el Excel.")
+
+        return filtered_rows, column_map, url_pairs, filtered_rows_by_form
 
     def _extract_form_slug(url):
         """Extrae un slug legible de la URL del form (ej. 'colision' de '.../gm_forms/colision')."""
@@ -1653,7 +1754,8 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         os.makedirs(path, exist_ok=True)
         return path
 
-    def _worker_run(filtered_rows, column_map, url_pairs):
+    def _worker_run(filtered_rows, column_map, url_pairs, filtered_rows_by_form=None):
+        filtered_rows_by_form = filtered_rows_by_form or {}
         driver = None
         counts = {"PASS": 0, "FAIL": 0, "EXTRA": 0, "DUPLICADO": 0, "OCULTO": 0, "NOTA": 0}
         error_msg = None
@@ -1688,6 +1790,13 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                 if state["stop_event"].is_set():
                     raise StopRequested()
                 try:
+                    pair_rows = filtered_rows_by_form.get(form_url, filtered_rows)
+                    pair_hidden_rows = (state.get("hidden_rows_by_form") or {}).get(
+                        form_url, state.get("hidden_rows") or {}
+                    )
+                    pair_hidden_filtered = (state.get("hidden_filtered_by_form") or {}).get(
+                        form_url, state.get("hidden_filtered") or []
+                    )
                     ui_log(f"\n=== Form {pair_idx}/{total_pairs}: {form_url} ===", "info")
                     if landing_url:
                         ui_log(f"    Landing: {landing_url}", "info")
@@ -1701,8 +1810,30 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                         "pair_dir": pair_dir, "landing_url": landing_url, "url_mode": current_url_mode,
                     }
 
+                    def _reload_cb(_landing=landing_url, _form=form_url, _mode=current_url_mode):
+                        # Recuperación para cuando un dropdown queda efectivamente vacío (sin
+                        # ninguna opción real): recarga la página del form y vuelve a avanzar
+                        # hasta los dropdowns, igual que al arrancar este form.
+                        driver.switch_to.default_content()
+                        open_target(
+                            driver, _mode, _landing, _form,
+                            log_cb=ui_log, stop_flag=state["stop_event"],
+                            country_name=state["pais"],
+                        )
+                        _apply_purchase_mode(driver, log=lambda *_a, **_k: None)
+                        return advance_to_selects(
+                            driver, level_ids=DEFAULT_SELECT_IDS,
+                            has_region=has_region_var.get(), has_city=has_city_var.get(),
+                            has_dealer=has_dealer_var.get(), log_cb=lambda *_a, **_k: None,
+                            stop_flag=state["stop_event"],
+                        )
+
                     # --- FASE 1: comparación rápida (sin capturas) ---
-                    open_target(driver, current_url_mode, landing_url, form_url, log_cb=ui_log)
+                    open_target(
+                        driver, current_url_mode, landing_url, form_url,
+                        log_cb=ui_log, stop_flag=state["stop_event"],
+                        country_name=state["pais"],
+                    )
 
                     if pair_idx == 1 and _pausar_auth:
                         from tkinter import messagebox
@@ -1775,6 +1906,9 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                         has_region=has_region_var.get(), has_city=has_city_var.get(),
                         has_dealer=has_dealer_var.get(), log_cb=ui_log, stop_flag=state["stop_event"],
                     )
+                    if _page_shows_load_error(driver):
+                        ui_log("Error de carga durante el avance del formulario; se recargará antes de continuar.", "warn")
+                        advance_ok = _reload_cb()
                     advance_fail_msg = None
                     if not advance_ok:
                         # Antes esto se ignoraba y compare_dealers arrancaba igual, moliendo un
@@ -1795,7 +1929,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                         cant = len(models_to_run) if models_to_run else 1
                         ui_log(
                             "El selector de Modelo está en un paso anterior al de dealer (no se "
-                            f"puede re-seleccionar en este form) — se compara una sola vez"
+                            "puede re-seleccionar en este form) — se compara una sola vez"
                             + (f", no una por cada uno de los {cant} modelos detectados." if cant > 1 else "."),
                             "warn",
                         )
@@ -1808,22 +1942,6 @@ def build_dealer_comparator_tab(tab_frame, ctx):
 
                     def _extras_progress_cb(cur, total, label_txt, _pair_idx=pair_idx):
                         _progress_cb(cur, total, f"[Form {_pair_idx}/{total_pairs}] Buscando extras {cur}/{total}: {label_txt}")
-
-                    def _reload_cb(_landing=landing_url, _form=form_url, _mode=current_url_mode):
-                        # Recuperación para cuando un dropdown queda efectivamente vacío (sin
-                        # ninguna opción real): recarga la página del form y vuelve a avanzar
-                        # hasta los dropdowns, igual que al arrancar este form — más confiable
-                        # que reintentar sobre una página que puede haber quedado rota.
-                        open_target(driver, _mode, _landing, _form, log_cb=ui_log)
-                        # Tras recargar hay que volver a elegir la forma de compra ANTES de
-                        # avanzar: la página vuelve al estado inicial, con la cascada trabada.
-                        _apply_purchase_mode(driver, log=lambda *_a, **_k: None)
-                        advance_to_selects(
-                            driver, level_ids=DEFAULT_SELECT_IDS,
-                            has_region=has_region_var.get(), has_city=has_city_var.get(),
-                            has_dealer=has_dealer_var.get(), log_cb=lambda *_a, **_k: None,
-                            stop_flag=state["stop_event"],
-                        )
 
                     def _shot(result, _form_url=form_url, _landing_url=landing_url,
                               _url_mode=current_url_mode, _pair_dir=pair_dir, _pair_idx=pair_idx):
@@ -1896,7 +2014,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                         }]
                     else:
                         pair_results = compare_dealers(
-                            driver, filtered_rows, column_map,
+                            driver, pair_rows, column_map,
                             level_ids=DEFAULT_SELECT_IDS,
                             has_region=has_region_var.get(), has_city=has_city_var.get(),
                             has_dealer=has_dealer_var.get(),
@@ -1906,8 +2024,9 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                             screenshot_cb=(_shot if output_mode == "caps" else None),
                             expect_absent=expect_absent,
                             reload_cb=_reload_cb,
+                            country_name=state["pais"],
                         )
-                    _hidden_filas = state.get("hidden_rows") or {}
+                    _hidden_filas = pair_hidden_rows
                     for r in pair_results:
                         r["url_form"] = form_url
                         r["url_landing"] = landing_url if current_url_mode == "landing_form" else ""
@@ -1924,12 +2043,13 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                     if _should_find_extras() and not expect_absent and not skip_msg:
                         ui_log("Buscando EXTRAS y DUPLICADOS en el form...", "info")
                         extras = find_extra_dealers(
-                            driver, filtered_rows, column_map, level_ids=DEFAULT_SELECT_IDS,
+                            driver, pair_rows, column_map, level_ids=DEFAULT_SELECT_IDS,
                             has_region=has_region_var.get(), has_city=has_city_var.get(),
                             log_cb=ui_log, progress_cb=_extras_progress_cb, stop_flag=state["stop_event"],
                             has_dealer=has_dealer_var.get(),
-                            hidden_rows_data=state.get("hidden_filtered") or [],
+                            hidden_rows_data=pair_hidden_filtered,
                             model_field_id=model_field_id, models=models_to_run,
+                            country_name=state["pais"],
                         )
                         for r in extras:
                             r["url_form"] = form_url
@@ -1955,7 +2075,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                     excel_filename = os.path.basename(pair_dir) + ".xlsx"
                     export_path = export_results_excel(
                         pair_results, output_path=os.path.join(pair_dir, excel_filename), pais=state["pais"],
-                        hidden_rows=state.get("hidden_rows"), hidden_columns=state.get("hidden_columns"),
+                        hidden_rows=pair_hidden_rows, hidden_columns=state.get("hidden_columns"),
                     )
                     report_paths.append(export_path)
                     state["pair_info"][form_url]["export_path"] = export_path
@@ -2018,14 +2138,12 @@ def build_dealer_comparator_tab(tab_frame, ctx):
             modal = state.get("modal")
             if modal:
                 _res = state.get("results", [])
-                load_error_count = sum(1 for r in _res if r.get("load_error_skip"))
                 disclaimer_count = sum(
                     1 for r in _res
                     if r.get("name_disclaimer") and r.get("status") == "PASS" and not r.get("hidden_in_excel")
                 )
                 modal["set_complete"](not error_msg, counts, detenido=state["stop_event"].is_set(),
-                                       error_msg=error_msg, load_error_count=load_error_count,
-                                       disclaimer_count=disclaimer_count)
+                                       error_msg=error_msg, disclaimer_count=disclaimer_count)
             root.after(0, lambda: _set_running(False))
 
     def _run_or_stop():
@@ -2034,7 +2152,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
             ui_log("Deteniendo...", "warn")
             return
         try:
-            filtered_rows, column_map, url_pairs = _validate_and_prepare()
+            filtered_rows, column_map, url_pairs, filtered_rows_by_form = _validate_and_prepare()
         except ValueError as e:
             messagebox.showwarning("Comparador Dealers", str(e))
             return
@@ -2046,7 +2164,9 @@ def build_dealer_comparator_tab(tab_frame, ctx):
         _set_running(True)
         _open_run_modal()
         threading.Thread(
-            target=_worker_run, args=(filtered_rows, column_map, url_pairs), daemon=True
+            target=_worker_run,
+            args=(filtered_rows, column_map, url_pairs, filtered_rows_by_form),
+            daemon=True,
         ).start()
 
     def _worker_retry(fail_groups, total_to_retry):
@@ -2074,7 +2194,6 @@ def build_dealer_comparator_tab(tab_frame, ctx):
             )
             state["driver"] = driver
 
-            rows_by_fila = {r.get("__row__"): r for r in (state.get("filtered_rows") or [])}
             column_map = _column_map()
 
             for form_url, group in fail_groups.items():
@@ -2088,9 +2207,17 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                     continue
                 landing_url = info.get("landing_url", "")
                 url_mode = info.get("url_mode", url_mode_var.get())
+                retry_rows = (state.get("filtered_rows_by_form") or {}).get(
+                    form_url, state.get("filtered_rows") or []
+                )
+                rows_by_fila = {r.get("__row__"): r for r in retry_rows}
 
                 ui_log(f"\n=== Reintentando {len(group)} fila(s) fallida(s) de {form_url} ===", "info")
-                open_target(driver, url_mode, landing_url, form_url, log_cb=ui_log)
+                open_target(
+                    driver, url_mode, landing_url, form_url,
+                    log_cb=ui_log, stop_flag=state["stop_event"],
+                    country_name=state["pais"],
+                )
 
                 # Forma de compra primero, igual que en la corrida completa: sin esto el
                 # reintento correría contra la cascada trabada y todas las filas volverían
@@ -2125,7 +2252,11 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                     continue
 
                 def _reload_cb(_landing=landing_url, _form=form_url, _mode=url_mode):
-                    open_target(driver, _mode, _landing, _form, log_cb=ui_log)
+                    open_target(
+                        driver, _mode, _landing, _form,
+                        log_cb=ui_log, stop_flag=state["stop_event"],
+                        country_name=state["pais"],
+                    )
                     _apply_purchase_mode(driver, log=lambda *_a, **_k: None)
                     advance_to_selects(
                         driver, level_ids=DEFAULT_SELECT_IDS,
@@ -2221,6 +2352,7 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                         log_cb=ui_log, progress_cb=_progress, stop_flag=state["stop_event"],
                         screenshot_cb=_shot,
                         reload_cb=_reload_cb,
+                        country_name=state["pais"],
                     )
                     for r in results:
                         r["url_form"] = form_url
@@ -2234,7 +2366,10 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                 merged_pair_results = [existing[k] for k in sorted(existing.keys(), key=lambda x: (x is None, x))]
                 export_results_excel(
                     merged_pair_results, output_path=export_path, pais=state["pais"],
-                    hidden_rows=state.get("hidden_rows"), hidden_columns=state.get("hidden_columns"),
+                    hidden_rows=(state.get("hidden_rows_by_form") or {}).get(
+                        form_url, state.get("hidden_rows")
+                    ),
+                    hidden_columns=state.get("hidden_columns"),
                 )
                 ui_log(f"Reporte de {form_url} actualizado: {export_path}", "ok")
 
@@ -2258,9 +2393,8 @@ def build_dealer_comparator_tab(tab_frame, ctx):
                 counts[r.get("status")] = counts.get(r.get("status"), 0) + 1
             modal = state.get("modal")
             if modal:
-                load_error_count = sum(1 for r in state["results"] if r.get("load_error_skip"))
                 modal["set_complete"](not error_msg, counts, detenido=state["stop_event"].is_set(),
-                                       error_msg=error_msg, load_error_count=load_error_count)
+                                       error_msg=error_msg)
             root.after(0, lambda: _set_running(False))
 
     def _retry_failed():

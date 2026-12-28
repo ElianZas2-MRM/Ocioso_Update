@@ -25,7 +25,7 @@ def _project_root():
     return BASE_DIR
 
 
-def _launch_command(abrir_app=False):
+def _launch_command(abrir_app=False, schedule_slot=None):
     """Comando que ejecutará Windows. Entre comillas: las rutas llevan espacios.
 
     abrir_app=False → ejecución silenciosa (`--autonomous --once`): no se abre nada,
@@ -34,6 +34,8 @@ def _launch_command(abrir_app=False):
                       (`--autostart-leads`), aunque estuviera cerrada.
     """
     modo = "--autostart-leads" if abrir_app else "--autonomous --once"
+    if schedule_slot:
+        modo += f" --schedule-slot {schedule_slot}"
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}" {modo}'
     # pythonw.exe: sin ventana negra de consola. La ventana de la app (Tk) sí se ve.
@@ -44,10 +46,12 @@ def _launch_command(abrir_app=False):
     return f'"{exe}" "{os.path.join(_project_root(), "run.py")}" {modo}'
 
 
-def _launch_parts(abrir_app=False):
+def _launch_parts(abrir_app=False, schedule_slot=None):
     """Igual que _launch_command pero separado en (ejecutable, argumentos), que es
     lo que necesita Register-ScheduledTask de PowerShell."""
     modo = "--autostart-leads" if abrir_app else "--autonomous --once"
+    if schedule_slot:
+        modo += f" --schedule-slot {schedule_slot}"
     if getattr(sys, "frozen", False):
         return sys.executable, modo
     exe = sys.executable
@@ -117,12 +121,12 @@ def registrar(horarios, abrir_app=False):
     if not horas:
         return False, "No hay horarios válidos para registrar."
 
-    exe, args = _launch_parts(abrir_app)
-    comando = _launch_command(abrir_app)
     creadas, errores = [], []
     degradadas = []  # creadas con schtasks: sin despertar la máquina suspendida
     for hora in horas:
         nombre = task_name_for(hora)
+        exe, args = _launch_parts(abrir_app, hora)
+        comando = _launch_command(abrir_app, hora)
         res = _registrar_ps(nombre, hora, exe, args)
         if res.returncode == 0:
             creadas.append(f"{nombre} ({hora})")

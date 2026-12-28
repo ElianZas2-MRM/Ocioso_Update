@@ -19,6 +19,7 @@ json/programacion_test.json
 json/programacion_leads.json
 json/programacion_masivo.json
 json/scheduler_triggered.json
+json/.scheduler_triggered.lock
 json/dealer_comparator_settings.json
 
 # OS files
