@@ -5,6 +5,7 @@ REM (ocupaba 116 de las 280 lineas de aca y tapaba lo que el script hace).
 setlocal
 set "APP_NAME=OsocioFormAutomation"
 set "PORTABLE_DIR=dist\%APP_NAME%_portable"
+set "PYI_WORKPATH=%TEMP%\OsocioPyInstallerBuild_%RANDOM%_%RANDOM%"
 cd /d "%~dp0"
 
 REM Borrar venv viejo (puede tener rutas de otra PC hardcodeadas)
@@ -65,8 +66,11 @@ if errorlevel 1 goto :error
 if errorlevel 1 goto :error
 
 echo Compilando con PyInstaller...
-%PY% -m PyInstaller --clean FormAutomation.spec
+REM Los artefactos intermedios van fuera de OneDrive para evitar bloqueos de sincronizacion
+REM al limpiar build\FormAutomation\localpycs en la siguiente compilacion.
+%PY% -m PyInstaller --clean --workpath "%PYI_WORKPATH%" FormAutomation.spec
 if errorlevel 1 goto :error
+if exist "%PYI_WORKPATH%" rmdir /s /q "%PYI_WORKPATH%"
 
 echo Armando carpeta portable...
 if exist "%PORTABLE_DIR%" rmdir /s /q "%PORTABLE_DIR%"
@@ -163,6 +167,7 @@ pause
 exit /b 0
 
 :error
+if defined PYI_WORKPATH if exist "%PYI_WORKPATH%" rmdir /s /q "%PYI_WORKPATH%"
 echo.
 echo Ocurrio un error durante la compilacion.
 pause

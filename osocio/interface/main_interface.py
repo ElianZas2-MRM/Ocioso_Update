@@ -42,12 +42,14 @@ try:
     from osocio.utils.scheduling import guardar_programacion, cargar_programacion, limpiar_programacion
     from osocio.interface.field_validation_ui import build_field_validation_tab
     from osocio.interface.dealer_comparator_ui import build_dealer_comparator_tab
+    from osocio.interface.dealer_extractor_ui import build_dealer_extractor_tab
     from osocio.interface.ids_dinamicos_ui import construir_ids_dinamicos
 except Exception as _imp_err:  # noqa: BLE001
     BACKEND_OK = False
     _BACKEND_IMPORT_ERROR = str(_imp_err)
     build_field_validation_tab = None
     build_dealer_comparator_tab = None
+    build_dealer_extractor_tab = None
     construir_ids_dinamicos = None
     COUNTRY_CONFIGS = {}
 
@@ -843,10 +845,12 @@ if os.name == 'nt':
 else:
     SysTrayIcon = None
 
-def iniciar_interfaz(autostart_leads=False):
+def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
     """autostart_leads: la app se abrió sola desde el Programador de tareas de
     Windows. Arranca normal y, apenas termina de construirse la UI, dispara el
-    envío de leads programado sin que nadie toque un botón."""
+    envío de leads programado sin que nadie toque un botón.
+    scheduled_slot identifica ese mismo disparo para evitar que el monitor interno
+    y el Programador de Windows ejecuten dos corridas del mismo horario."""
     # AppUserModelID propio: evita que Windows agrupe la app bajo el ícono de python.exe en la barra de tareas
     if os.name == 'nt':
         try:
@@ -1236,6 +1240,7 @@ def iniciar_interfaz(autostart_leads=False):
         "scheduler": ("Testeo Programado", "Corridas automáticas por día y horario", "monitor_lav.png"),
         "validation": ("Validación de Campos", "Revisá que los campos de cada form estén bien", "search_lavender.png"),
         "dealers": ("Comparar Dealers vs Form", "Los concesionarios del Excel contra los del form", "link_lav.png"),
+        "extractor": ("Extraer Dealers Brasil", "Exportá regiones, ciudades y dealers a Excel", "download_blue.png"),
         "excel": ("Generar Excels con Datos", "Armá los Excels de leads a partir de las URLs", "download_blue.png"),
         "ids": ("IDs Dinámicos", "Campos detectados, IDs y dependencias", "copy_lavender.png"),
         "config": ("Configurar", "Opciones generales de la app", "gear_lav.png"),
@@ -1243,7 +1248,7 @@ def iniciar_interfaz(autostart_leads=False):
     _GRUPOS_MENU = [
         ("Envíos", ["leads", "scheduler"]),
         ("Validaciones", ["validation", "dealers"]),
-        ("Herramientas", ["excel", "ids", "config"]),
+        ("Herramientas", ["excel", "extractor", "ids", "config"]),
     ]
     _al_mostrar_pagina = {}   # clave → función a llamar cada vez que se abre esa página
     pagina_activa = ["leads"]
@@ -1970,9 +1975,31 @@ def iniciar_interfaz(autostart_leads=False):
     sched_mode_btns = {"semanal": {}, "masivo": {}}
     sched_navs_btns = {"semanal": {}, "masivo": {}}
 
-    _NAV_OPTS = [("Chrome", "chrome"), ("Firefox", "firefox"), ("Edge", "edge")]
+    from osocio.providers.browserstack.dispositivos import (
+        DISPOSITIVOS_BS as _SCHED_BS,
+        por_cualquier_nombre as _sched_bs_by_name,
+    )
+    _LOCAL_NAV_OPTS = [("Chrome", "chrome"), ("Firefox", "firefox"), ("Edge", "edge")]
+    _NAV_OPTS = _LOCAL_NAV_OPTS + [
+        (device.etiqueta, device.plataforma) for device in _SCHED_BS
+    ]
     _NAV_TEXT = {val: txt for txt, val in _NAV_OPTS}
+    _SCHED_BS_VALUES = {device.plataforma for device in _SCHED_BS}
     _MODE_OPTS = [("☰ SECUENCIAL", "consecutivo"), ("⚡ PARALELO", "paralelo")]
+
+    def _normalizar_navegadores_sched(values):
+        normalized = set()
+        for value in values or []:
+            key = str(value or "").strip().lower()
+            if key in ("chrome", "firefox", "edge"):
+                normalized.add(key)
+            elif key in ("lambdatest_mac", "lambdatest_android"):
+                normalized.add(key.replace("lambdatest_", ""))
+            else:
+                device = _sched_bs_by_name(key)
+                if device is not None:
+                    normalized.add(device.plataforma)
+        return [value for _, value in _NAV_OPTS if value in normalized] or ["chrome"]
 
     def _cfg_for(sub):
         return scheduler_cfg_masivo if sub == "masivo" else scheduler_cfg_leads
@@ -2003,14 +2030,20 @@ def iniciar_interfaz(autostart_leads=False):
 
     def toggle_sched_nav(val, sub="semanal"):
         cfg = _cfg_for(sub)
-        navs = list(cfg.get("navegadores") or ["chrome"])
+        navs = _normalizar_navegadores_sched(cfg.get("navegadores"))
         if val in navs:
             if len(navs) > 1:
                 navs.remove(val)
         else:
             navs.append(val)
-        cfg["dispositivo"] = "local"
         cfg["navegadores"] = [n for _, n in _NAV_OPTS if n in navs] or ["chrome"]
+        has_bs = any(n in _SCHED_BS_VALUES for n in cfg["navegadores"])
+        has_local = any(n not in _SCHED_BS_VALUES for n in cfg["navegadores"])
+        cfg["dispositivo"] = (
+            "mixto" if has_bs and has_local
+            else "browserstack" if has_bs
+            else "local"
+        )
         _refresh_prog()
 
     # ====================================================
@@ -2130,7 +2163,8 @@ def iniciar_interfaz(autostart_leads=False):
                  bg=CARD_BG_COLOR, fg=TEXT_SECONDARY).pack(anchor="w")
         nav_row = Marco(col_nav, bg=CARD_BG_COLOR)
         nav_row.pack(anchor="w", pady=(4, 2))
-        for txt, val in _NAV_OPTS:
+        nav_options = _LOCAL_NAV_OPTS if is_mas else _NAV_OPTS
+        for txt, val in nav_options:
             b = BotonRedondo(nav_row, text="◉ " + txt, font=("Segoe UI", 8, "bold"), bg=BUTTON_INACTIVE,
                           fg=TEXT_SECONDARY, relief="flat", bd=0, activebackground=BUTTON_HOVER,
                           activeforeground="white", padx=10, pady=4, cursor="hand2",
@@ -2227,8 +2261,22 @@ def iniciar_interfaz(autostart_leads=False):
                 w.destroy()
             _mk_sched_badge(bframe, "🎯 MODO: REVISIÓN MASIVA" if sub == "masivo" else "🎯 MODO: ENVÍO DE LEADS",
                             "white", ACCENT_COLOR, BUTTON_ACTIVE)
-            _mk_sched_badge(bframe, "💻 LOCAL (" + " + ".join(n.upper() for n in navs) + ")",
-                            TEXT_SECONDARY, BORDER_COLOR)
+            local_navs = [n for n in navs if n not in _SCHED_BS_VALUES]
+            bs_navs = [n for n in navs if n in _SCHED_BS_VALUES]
+            if local_navs:
+                _mk_sched_badge(
+                    bframe,
+                    "💻 LOCAL (" + " + ".join(_NAV_TEXT.get(n, n.upper()) for n in local_navs) + ")",
+                    TEXT_SECONDARY,
+                    BORDER_COLOR,
+                )
+            if bs_navs:
+                _mk_sched_badge(
+                    bframe,
+                    "☁ BROWSERSTACK (" + " + ".join(_NAV_TEXT.get(n, n.upper()) for n in bs_navs) + ")",
+                    BADGE_TEAL,
+                    BADGE_TEAL,
+                )
             _mk_sched_badge(bframe, "PARALELO" if modo == "paralelo" else "SECUENCIAL", BADGE_TEAL, BADGE_TEAL)
             sel_codes = [p_codes[p] for p in paises_list if selected_countries.get(p)]
             _mk_sched_badge(bframe, "MERCADOS   " + (", ".join(sel_codes) if sel_codes else "(ninguno)"),
@@ -2449,9 +2497,26 @@ def iniciar_interfaz(autostart_leads=False):
         if ex_leads and ex_leads.get("tipo") == "semanal":
             scheduler_cfg_leads["horarios"] = ex_leads.get("horarios", {})
             scheduler_cfg_leads["paises"] = ex_leads.get("paises", [])
-            scheduler_cfg_leads["dispositivo"] = ex_leads.get("dispositivo", "local")
+            _saved_dispositivo = ex_leads.get("dispositivo", "local")
             scheduler_cfg_leads["modo_excel"] = ex_leads.get("modo_mercados") or ex_leads.get("modo_excel", "consecutivo")
-            scheduler_cfg_leads["navegadores"] = ex_leads.get("navegadores", ["chrome"])
+            _saved_navegadores = ex_leads.get("navegadores")
+            if not _saved_navegadores:
+                _saved_navegadores = (
+                    [_saved_dispositivo]
+                    if _saved_dispositivo not in ("local", "mixto", "browserstack")
+                    else ["chrome"]
+                )
+            scheduler_cfg_leads["navegadores"] = _normalizar_navegadores_sched(
+                _saved_navegadores
+            )
+            _loaded_navs = scheduler_cfg_leads["navegadores"]
+            _loaded_has_bs = any(n in _SCHED_BS_VALUES for n in _loaded_navs)
+            _loaded_has_local = any(n not in _SCHED_BS_VALUES for n in _loaded_navs)
+            scheduler_cfg_leads["dispositivo"] = (
+                "mixto" if _loaded_has_bs and _loaded_has_local
+                else "browserstack" if _loaded_has_bs
+                else "local"
+            )
             var_sched_t3.set(bool(ex_leads.get("t3_also", False)))
             prog_state_leads["mode"] = "activado"
             # Reflejar en las pastillas los mercados realmente programados. Sin esto
@@ -2474,9 +2539,26 @@ def iniciar_interfaz(autostart_leads=False):
         if ex_mas and ex_mas.get("tipo") == "semanal":
             scheduler_cfg_masivo["horarios"] = ex_mas.get("horarios", {})
             scheduler_cfg_masivo["paises"] = ex_mas.get("paises", [])
-            scheduler_cfg_masivo["dispositivo"] = ex_mas.get("dispositivo", "local")
+            _saved_dispositivo = ex_mas.get("dispositivo", "local")
             scheduler_cfg_masivo["modo_excel"] = ex_mas.get("modo_mercados") or ex_mas.get("modo_excel", "consecutivo")
-            scheduler_cfg_masivo["navegadores"] = ex_mas.get("navegadores", ["chrome"])
+            _saved_navegadores = ex_mas.get("navegadores")
+            if not _saved_navegadores:
+                _saved_navegadores = (
+                    [_saved_dispositivo]
+                    if _saved_dispositivo not in ("local", "mixto", "browserstack")
+                    else ["chrome"]
+                )
+            scheduler_cfg_masivo["navegadores"] = _normalizar_navegadores_sched(
+                _saved_navegadores
+            )
+            _loaded_navs = scheduler_cfg_masivo["navegadores"]
+            _loaded_has_bs = any(n in _SCHED_BS_VALUES for n in _loaded_navs)
+            _loaded_has_local = any(n not in _SCHED_BS_VALUES for n in _loaded_navs)
+            scheduler_cfg_masivo["dispositivo"] = (
+                "mixto" if _loaded_has_bs and _loaded_has_local
+                else "browserstack" if _loaded_has_bs
+                else "local"
+            )
             prog_state_masivo["mode"] = "activado"
     except Exception:
         pass
@@ -2665,54 +2747,35 @@ def iniciar_interfaz(autostart_leads=False):
     btn_results_leads.bind("<Leave>", lambda e: btn_results_leads.config(bg=BUTTON_INACTIVE))
 
     # Monitor semanal: dispara la ejecución cuando llega un horario programado (app abierta)
-    _SCHED_TRIG_PATH = os.path.join(JSON_DIR, "scheduler_triggered.json")
-    _sched_triggered = {}
     _DAYS_ES = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
 
-    def _sched_load_triggered():
-        try:
-            import json
-            with open(_SCHED_TRIG_PATH, encoding="utf-8") as f:
-                raw = json.load(f)
-            return {tuple(k.split("|")): _date.fromisoformat(v) for k, v in raw.items()}
-        except Exception:
-            return {}
+    def _sched_reclamar_slot(modo, hora):
+        from osocio.utils.scheduling import reclamar_slot_programado
 
-    def _sched_save_triggered():
-        try:
-            import json
-            # Las claves son ("leads"|"masivo", día, hora): hay que guardar las TRES
-            # partes. Antes se guardaban sólo las dos primeras, así que al releer el
-            # archivo la clave nunca coincidía y, además, todos los horarios de un
-            # mismo día se pisaban entre sí.
-            with open(_SCHED_TRIG_PATH, "w", encoding="utf-8") as f:
-                json.dump({"|".join(k): v.isoformat() for k, v in _sched_triggered.items()}, f)
-        except Exception:
-            pass
+        ahora = _dt.now()
+        dia = _DAYS_ES[ahora.weekday()]
+        return reclamar_slot_programado(modo, dia, hora, ahora.date())
 
-    def _sched_marcar_ventana_actual(modo="leads"):
-        """Marca como disparados los horarios cuya ventana contiene este momento.
-
-        Lo usa el arranque automático: si la app la abrió el Programador de tareas y
-        ya está ejecutando, el monitor interno no tiene que lanzar la misma corrida
-        otra vez unos segundos después.
-        """
+    def _sched_marcar_ventana_actual(modo="leads", hora_programada=None):
+        """Reclama el slot del autostart en el mismo registro que usa el monitor."""
         cfg = scheduler_cfg_leads if modo == "leads" else scheduler_cfg_masivo
         ahora = _dt.now()
         dia = _DAYS_ES[ahora.weekday()]
+        if hora_programada:
+            return _sched_reclamar_slot(modo, hora_programada)
+
         now_min = ahora.hour * 60 + ahora.minute
         for hora in list((cfg.get("horarios") or {}).get(dia, [])):
             try:
                 hh, mm = int(hora[:2]), int(hora[3:5])
-            except Exception:
+            except (TypeError, ValueError):
                 continue
             start = hh * 60 + mm
             if start <= now_min < start + 15:
-                _sched_triggered[(modo, dia, hora)] = ahora.date()
-        _sched_save_triggered()
+                return _sched_reclamar_slot(modo, hora)
+        return None
 
     def _sched_monitor():
-        _sched_triggered.update(_sched_load_triggered())
         while True:
             try:
                 ahora = _dt.now()
@@ -2728,15 +2791,7 @@ def iniciar_interfaz(autostart_leads=False):
                             continue
                         start = hh * 60 + mm
                         if start <= now_min < start + 15:
-                            key = ("leads", dia, hora)
-                            if _sched_triggered.get(key) != ahora.date():
-                                # Antes había un `if not first:` que en la PRIMERA vuelta
-                                # marcaba el slot como disparado SIN ejecutarlo. Si abrías
-                                # la app dentro de la ventana del horario (p. ej. 09:05 con
-                                # el slot de las 09:00), ese horario quedaba quemado para
-                                # todo el día y no corría nunca.
-                                _sched_triggered[key] = ahora.date()
-                                _sched_save_triggered()
+                            if _sched_reclamar_slot("leads", hora):
                                 root.after(0, lambda: execute_send_leads(scheduled=True))
 
                 # Programación para Revisión Masiva
@@ -2748,16 +2803,7 @@ def iniciar_interfaz(autostart_leads=False):
                             continue
                         start = hh * 60 + mm
                         if start <= now_min < start + 15:
-                            key = ("masivo", dia, hora)
-                            if _sched_triggered.get(key) != ahora.date():
-                                # Mismo criterio que en Envío de Leads (ver comentario arriba):
-                                # sin guard de "primera vuelta". Acá además `first` nunca llegaba
-                                # a existir — se leía antes de asignarse, tiraba NameError que el
-                                # `except Exception: pass` de abajo se tragaba, y como el slot ya
-                                # habia quedado marcado como disparado dos lineas antes, la
-                                # Revision Masiva programada no corria nunca y sin avisar.
-                                _sched_triggered[key] = ahora.date()
-                                _sched_save_triggered()
+                            if _sched_reclamar_slot("masivo", hora):
                                 root.after(0, lambda: cmd_iniciar_masivo())
             except Exception:
                 pass
@@ -3278,7 +3324,7 @@ def iniciar_interfaz(autostart_leads=False):
         return targets
 
     # Ejecución real de leads (desktop + BrowserStack) con el modal de progreso
-    def execute_send_leads(scheduled=False, retry_only=None):
+    def execute_send_leads(scheduled=False, retry_only=None, resend_email=False):
         """Delegado a osocio/interface/envio_leads.py.
 
         El cuerpo real vive alla; aca se arma el contexto con lo que necesita del
@@ -3323,7 +3369,12 @@ def iniciar_interfaz(autostart_leads=False):
             var_url_parallel=var_url_parallel,
             var_ver_navegador=var_ver_navegador,
         )
-        return ejecutar_envio_leads(ctx, scheduled=scheduled, retry_only=retry_only)
+        return ejecutar_envio_leads(
+            ctx,
+            scheduled=scheduled,
+            retry_only=retry_only,
+            resend_email=resend_email,
+        )
 
     def _al_cambiar_modo():
         """Cambió T1 ⇄ T3: se muestran/esconden los toggles que solo son de T1 y se
@@ -3442,6 +3493,98 @@ def iniciar_interfaz(autostart_leads=False):
             return
         execute_send_leads(retry_only=targets)
 
+    def _retry_failed_scheduled_leads():
+        """Busca los fallos de la última corrida programada y reintenta solo esas filas."""
+        if _exec_state.get("running"):
+            return
+        from osocio.autonomous_runner import is_autonomous_running
+        if is_autonomous_running():
+            messagebox.showwarning(
+                "Reintentar fallidos programados",
+                "Ya hay una ejecución autónoma activa. Esperá a que termine antes de reintentar.",
+            )
+            return
+
+        from osocio.providers.browserstack.dispositivos import por_cualquier_nombre
+        from osocio.utils.reintento_fallidos import fallidas_desde_resultados
+
+        paises = list(scheduler_cfg_leads.get("paises", [])) or [
+            pais for pais, selected in selected_countries.items() if selected
+        ]
+        navs = scheduler_cfg_leads.get("navegadores", []) or ["chrome"]
+        variants = [""]
+        if var_sched_t3.get():
+            variants.append("_T3")
+
+        legacy_bs = {"lambdatest_mac": "mac", "lambdatest_android": "android"}
+        targets = {}
+        carpeta = os.path.join(BASE_DIR, "resultados")
+        for pais in paises:
+            for raw_nav in navs:
+                nav = legacy_bs.get(str(raw_nav).strip().lower(), raw_nav)
+                dispositivo = por_cualquier_nombre(nav)
+                if dispositivo is not None:
+                    suffix = dispositivo.sufijo_excel
+                    resultado_nav = dispositivo.navegador
+                else:
+                    resultado_nav = str(nav).strip().lower()
+                    suffix = {
+                        "chrome": "Chrome",
+                        "firefox": "Firefox",
+                        "edge": "Edge",
+                    }.get(resultado_nav)
+                    if suffix is None:
+                        continue
+
+                for variant in variants:
+                    device_label = suffix + (f"·{variant.lstrip('_')}" if variant else "")
+                    entrada = _lead_excel_path(pais, suffix, variant)
+                    resultado, filas = fallidas_desde_resultados(
+                        carpeta,
+                        pais,
+                        resultado_nav,
+                        entrada,
+                        variant,
+                        log=log_message,
+                        programada=True,
+                    )
+                    if filas:
+                        targets[(pais, device_label)] = filas
+                        _exec_state.setdefault("last_fails", {})[(pais, device_label)] = {
+                            "excel": entrada,
+                            "rows": filas,
+                        }
+                        log_message(
+                            f"[INFO] Reintentar fallidos programados: {pais} · {device_label}: "
+                            f"filas {filas} ({os.path.basename(resultado)})"
+                        )
+                    elif resultado is not None:
+                        _exec_state.setdefault("last_fails", {}).pop(
+                            (pais, device_label), None
+                        )
+
+        if not targets:
+            messagebox.showinfo(
+                "Reintentar fallidos programados",
+                "No se encontraron fallos de la última ejecución programada para los "
+                "mercados y dispositivos guardados.",
+            )
+            return
+
+        total_rows = sum(len(rows) for rows in targets.values())
+        detalle = "\n".join(
+            f"• {pais} · {device}: {len(rows)} fila(s)"
+            for (pais, device), rows in sorted(targets.items())
+        )
+        if not messagebox.askyesno(
+            "Reintentar fallidos programados",
+            f"Se van a reintentar {total_rows} fila(s) en {len(targets)} combinación(es):\n\n"
+            f"{detalle}\n\nSe generarán resultados nuevos y se enviará un resumen por email. "
+            "¿Continuar?",
+        ):
+            return
+        execute_send_leads(retry_only=targets, resend_email=True)
+
     btn_retry_leads = BotonRedondo(d_header, text=" REINTENTAR FALLIDOS", compound="left",
                                  font=("Segoe UI", 9, "bold"), bg="#3D2E1A", fg="#F8C471",
                                  relief="flat", bd=0, activebackground="#5A431F", activeforeground="#F8C471",
@@ -3449,6 +3592,24 @@ def iniciar_interfaz(autostart_leads=False):
     btn_retry_leads.pack(side="right", padx=(6, 0))
     btn_retry_leads.bind("<Enter>", lambda e: btn_retry_leads.config(bg="#5A431F") if btn_retry_leads['state'] == "normal" else None)
     btn_retry_leads.bind("<Leave>", lambda e: btn_retry_leads.config(bg="#3D2E1A") if btn_retry_leads['state'] == "normal" else None)
+
+    btn_retry_sched = BotonRedondo(
+        btn_frame_leads,
+        text=" Reintentar fallidos programados",
+        compound="left",
+        font=("Segoe UI", 9, "bold"),
+        bg="#3D2E1A",
+        fg="#F8C471",
+        relief="flat",
+        bd=0,
+        activebackground="#5A431F",
+        activeforeground="#F8C471",
+        padx=14,
+        pady=6,
+        cursor="hand2",
+        command=_retry_failed_scheduled_leads,
+    )
+    btn_retry_sched.pack(side="left", padx=6)
 
     def refresh_execute_state():
         if any(selected_countries.values()):
@@ -3523,6 +3684,32 @@ def iniciar_interfaz(autostart_leads=False):
         tk.Label(tabs["dealers"],
                  text="🚧 Comparador Dealers — Próximamente",
                  bg=APP_BG_COLOR, fg=TEXT_PRIMARY, font=("Segoe UI", 14, "bold")).pack(padx=20, pady=40)
+
+    # ==========================================
+    # TAB: EXTRAER DEALERS (extractor)
+    # ==========================================
+    if BACKEND_OK and build_dealer_extractor_tab is not None:
+        build_dealer_extractor_tab(
+            make_scrollable_tab_container(tabs["extractor"]),
+            {
+                "APP_BG_COLOR": APP_BG_COLOR,
+                "CARD_BG_COLOR": CARD_BG_COLOR,
+                "BORDER_COLOR": BORDER_COLOR,
+                "TEXT_PRIMARY": TEXT_PRIMARY,
+                "TEXT_SECONDARY": TEXT_SECONDARY,
+                "BUTTON_INACTIVE": BUTTON_INACTIVE,
+                "BUTTON_ACTIVE": BUTTON_ACTIVE,
+                "BUTTON_HOVER": BUTTON_HOVER,
+            },
+        )
+    else:
+        tk.Label(
+            tabs["extractor"],
+            text="Extracción de dealers no disponible (backend no cargado).",
+            bg=APP_BG_COLOR,
+            fg=TEXT_PRIMARY,
+            font=("Segoe UI", 10),
+        ).pack(padx=20, pady=20)
 
 
     # ==========================================
@@ -4773,8 +4960,13 @@ def iniciar_interfaz(autostart_leads=False):
     # Créditos (footer discreto)
     footer_credit = Marco(main_col, bg=APP_BG_COLOR)
     footer_credit.pack(side="bottom", fill="x", pady=(0, 2))
-    tk.Label(footer_credit, text="Some Updates by Elian Zás", font=("Segoe UI", 7), bg=APP_BG_COLOR, fg="#8A6DB0").pack(side="right", padx=(0, 20))
-    tk.Label(footer_credit, text="Made by Ariel Melgratti", font=("Segoe UI", 8), bg=APP_BG_COLOR, fg="#D8B4FE").pack(expand=True)
+    tk.Label(
+        footer_credit,
+        text="Made by Ariel Melgratti & Elian Zás",
+        font=("Segoe UI", 8),
+        bg=APP_BG_COLOR,
+        fg="#D8B4FE",
+    ).pack(expand=True)
 
     # Inicializar y mostrar pestaña por defecto
     switch_tab("leads")
@@ -4919,6 +5111,12 @@ def iniciar_interfaz(autostart_leads=False):
     # Arranque automático (la abrió el Programador de tareas de Windows).
     if autostart_leads:
         def _autostart():
+            if _sched_marcar_ventana_actual("leads", scheduled_slot) is False:
+                log_message(
+                    "[INFO] El horario ya fue reclamado por otro scheduler; "
+                    "se omite el envío duplicado."
+                )
+                return
             try:
                 switch_tab("scheduler")
             except Exception:

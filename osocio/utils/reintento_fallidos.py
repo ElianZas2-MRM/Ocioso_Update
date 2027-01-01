@@ -33,10 +33,10 @@ NARANJA_SIN_ENVIO = "FFD199"   # aviso y el lead NO salió (form no inserto, lan
 COLUMNA_FILA_ORIGINAL = "Fila original"
 
 
-def resultados_de(carpeta_resultados: str, pais: str, navegador: str, sufijo: str = "") -> List[str]:
-    """Los Excels de resultados de esa corrida (resultados_<Pais>_<Disp>N.xlsx), del más
-    viejo al más nuevo."""
-    base = basenames_de_corrida(pais, navegador, False, sufijo)[0]
+def resultados_de(carpeta_resultados: str, pais: str, navegador: str, sufijo: str = "",
+                  programada: bool = False) -> List[str]:
+    """Excels de resultados del más viejo al más nuevo, manuales o programados."""
+    base = basenames_de_corrida(pais, navegador, programada, sufijo)[0]
     patron = re.compile(re.escape(base) + r"\d+\.xlsx$", re.IGNORECASE)
     candidatos = [p for p in glob.glob(os.path.join(carpeta_resultados, "**", f"{base}*.xlsx"),
                                        recursive=True)
@@ -45,9 +45,9 @@ def resultados_de(carpeta_resultados: str, pais: str, navegador: str, sufijo: st
 
 
 def ultimo_resultado(carpeta_resultados: str, pais: str, navegador: str,
-                     sufijo: str = "") -> Optional[str]:
+                     sufijo: str = "", programada: bool = False) -> Optional[str]:
     """El Excel de resultados más reciente de esa corrida."""
-    todos = resultados_de(carpeta_resultados, pais, navegador, sufijo)
+    todos = resultados_de(carpeta_resultados, pais, navegador, sufijo, programada)
     return todos[-1] if todos else None
 
 
@@ -115,23 +115,50 @@ def filas_en_entrada(excel_entrada: str, fallidas: List[Tuple[str, str]]) -> Lis
 
 def fallidas_desde_resultados(carpeta_resultados: str, pais: str, navegador: str,
                               excel_entrada: str, sufijo: str = "",
-                              log=None) -> Tuple[Optional[str], List[int]]:
+                              log=None,
+                              programada: bool = False) -> Tuple[Optional[str], List[int]]:
     """(Excel de resultados de la última corrida completa, filas del Excel de entrada a
     reintentar). Ver el docstring del módulo."""
     if not os.path.exists(excel_entrada):
         return None, []
     try:
         idx_url, n_entrada = _filas_entrada_por_url(excel_entrada)
-        todos = [(p, *_leer(p)) for p in resultados_de(carpeta_resultados, pais, navegador, sufijo)]
+        paths = resultados_de(
+            carpeta_resultados, pais, navegador, sufijo, programada
+        )
+        if programada:
+            # El botón de reintento de la UI genera Excels manuales con "Fila original".
+            # Sumarlos permite que un segundo clic vea solo los fallos que siguen abiertos.
+            paths.extend(
+                path
+                for path in resultados_de(
+                    carpeta_resultados, pais, navegador, sufijo, False
+                )
+                if _leer(path)[1]
+            )
+            paths = sorted(set(paths), key=os.path.getmtime)
+        todos = [(p, *_leer(p)) for p in paths]
         # Reintento = tiene "Fila original"; los de antes de ese cambio no la tienen, pero
         # tienen menos filas que el Excel de entrada.
-        completos = [i for i, (_, filas, con_col) in enumerate(todos)
-                     if not con_col and len(filas) >= n_entrada]
+        prefijo_programado = basenames_de_corrida(
+            pais, navegador, programada=True, sufijo=sufijo
+        )[0]
+        completos = [
+            i for i, (path, filas, con_col) in enumerate(todos)
+            if not con_col
+            and len(filas) >= n_entrada
+            and (
+                not programada
+                or os.path.basename(path).startswith(prefijo_programado)
+            )
+        ]
         if not completos:
             return None, []
         base = completos[-1]
         fallan = {fila for fila, _, rojo, _, _ in todos[base][1] if rojo}
-        for _path, filas, _ in todos[base + 1:]:      # reintentos posteriores
+        for _path, filas, con_col in todos[base + 1:]:      # reintentos posteriores
+            if programada and not con_col:
+                continue
             for _fila, orig, rojo, url, form in filas:
                 if orig is None:                      # reintento viejo: por URL
                     cands = idx_url.get((_norm(url), _norm(form))) or []

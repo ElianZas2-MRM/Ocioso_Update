@@ -7,6 +7,8 @@ Se conserva tal cual estaba, solo sin el prefijo `REM`.
 
 ---
 
+Dic 2026: Build: los intermedios de PyInstaller ahora se crean en un directorio temporal
+          unico fuera del repo para evitar bloqueos de OneDrive al limpiar `localpycs`
 Ago 2026: Fix: la app no arrancaba (NameError sched_mode_btns al armar la pestana de
           programacion). Ademas: los paises de "Envio de Leads" no eran clickeables
           (faltaba el bind), y "Desactivar"/"Programado" del footer nunca se

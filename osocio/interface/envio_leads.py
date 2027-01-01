@@ -45,6 +45,68 @@ def sesiones_con_variantes(base, extras):
     base = [s for s in base
             if (s.get("excel") and os.path.exists(s["excel"])) or s["device"] not in con_variante]
     return base + extras
+
+
+def _restaurar_modal_programado_si_visible(root, modal, force=False):
+    """Vuelve a mostrar el progreso cuando la ventana principal ya está visible."""
+    try:
+        if (
+            not modal.winfo_exists()
+            or root.state() in ("iconic", "withdrawn")
+            or not root.winfo_viewable()
+        ):
+            return False
+        if force or modal.state() == "withdrawn" or not modal.winfo_viewable():
+            modal.deiconify()
+            modal.lift()
+            return True
+    except tk.TclError:
+        return False
+    return False
+
+
+def _enviar_emails_de_corrida(resultados, modo, detenido, resend_email, log_message):
+    """Envía los emails al final; una corrida cancelada no genera reportes parciales."""
+    if detenido or not resultados:
+        return
+
+    try:
+        from osocio.interface.helpers_interface import (
+            enviar_email_resultados,
+            enviar_email_resultados_consolidados,
+        )
+    except Exception as exc:
+        log_message(f"[ERROR] no se pudieron preparar los emails: {exc}")
+        return
+
+    if modo == "consolidado":
+        try:
+            enviar_email_resultados_consolidados(
+                list(resultados), forzar=resend_email
+            )
+        except Exception as exc:
+            log_message(f"[ERROR] email consolidado: {exc}")
+        return
+
+    for resultado in resultados:
+        try:
+            if resultado.get("_browserstack"):
+                enviar_email_resultados_consolidados([resultado])
+            else:
+                enviar_email_resultados(
+                    resultado["pais"],
+                    resultado["excel_path"],
+                    resultado.get("screenshots_dir"),
+                    browser=resultado.get("navegador"),
+                    viewport=resultado.get("viewport"),
+                    resumen_ejecucion=resultado.get("resumen_ejecucion"),
+                )
+        except Exception as exc:
+            log_message(
+                f"[ERROR] email {resultado.get('pais', 'N/A')}: {exc}"
+            )
+
+
 import threading
 import tkinter as tk
 
@@ -160,7 +222,7 @@ class OpcionesEnvioLeads:
     ver_navegador: bool      # mostrar el navegador en vez de correr oculto
 
 
-def _leer_opciones(ctx, scheduled):
+def _leer_opciones(ctx, scheduled, resend_email=False):
     """Toma una foto de lo que el usuario eligio en la pantalla."""
     t3 = es_t3(variante_del_modo(ctx.var_modo.get()))
     return OpcionesEnvioLeads(
@@ -173,8 +235,8 @@ def _leer_opciones(ctx, scheduled):
         cdc_also=(not scheduled) and bool(ctx.var_cdc_also.get()),
         url_paralelo=bool(ctx.var_url_parallel.get()),
         url_max=max(1, min(20, int(ctx.url_max_var.get()))),
-        enviar_mail=bool(ctx.var_enviar_email.get()),
-        modo_email=ctx.var_modo_email.get(),
+        enviar_mail=True if resend_email else bool(ctx.var_enviar_email.get()),
+        modo_email="consolidado" if resend_email else ctx.var_modo_email.get(),
         destinatario=ctx.email_entry.get().strip(),
         adjuntar_resultados=bool(ctx.var_adjuntar_res.get()),
         adjuntar_capturas=bool(ctx.var_adjuntar_ss.get()),
@@ -182,7 +244,7 @@ def _leer_opciones(ctx, scheduled):
     )
 
 
-def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
+def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None, resend_email=False):
     """Corre el envío de leads. `ctx` trae los widgets, variables y helpers de la UI."""
     # Constantes de estilo y helpers que siguen viviendo en main_interface. El import va
     # adentro de la funcion a proposito: main_interface importa este modulo al llamar, asi
@@ -205,7 +267,7 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
 
     _RETRY_DEVICE_SUFFIX = ctx._RETRY_DEVICE_SUFFIX
 
-    opciones = _leer_opciones(ctx, scheduled)
+    opciones = _leer_opciones(ctx, scheduled, resend_email)
     _build_retry_excel = ctx._build_retry_excel
     _exec_state = ctx._exec_state
     _forzar_foreground = ctx._forzar_foreground
@@ -229,6 +291,16 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
     if not BACKEND_OK:
         messagebox.showerror("Ejecutar", f"El backend no está disponible.\n{_BACKEND_IMPORT_ERROR}")
         return
+    if _exec_state.get("running"):
+        log_message("[WARN] Ya hay una ejecución de leads en curso; se omite el nuevo disparo.")
+        return
+    previous_modal = _exec_state.get("progress_modal")
+    if previous_modal is not None:
+        try:
+            if previous_modal.winfo_exists():
+                previous_modal.destroy()
+        except tk.TclError:
+            pass
     if scheduled:
         # El reintento es una acción manual (la elige la persona tildando países/
         # dispositivos en pantalla) — no tiene sentido en una corrida desatendida.
@@ -336,22 +408,25 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
         disp_sched = scheduler_cfg_leads.get("dispositivo", "local")
         p_mode = scheduler_cfg_leads.get("modo_excel", "consecutivo")
         paises_run = list(scheduler_cfg_leads.get("paises", [])) or [active_p_tab[0]]
+        navs = scheduler_cfg_leads.get("navegadores", []) or []
+        if not navs:
+            navs = [disp_sched] if disp_sched not in ("local", "mixto", "browserstack") else ["chrome"]
 
         market_jobs = []
         for p in paises_run:
             sessions = []
-            # Programaciones guardadas con LambdaTest siguen andando: van a su
-            # equivalente en BrowserStack.
-            _bs = bs_dispositivo(_PROGRAMADO_LT_A_BS.get(disp_sched, disp_sched))
-            if _bs is not None:
-                sessions.append({
-                    "pais": p, "dtype": _bs.dtype, "browser": None, "device": _bs.sufijo_excel,
-                    "excel": _lead_excel_path(p, _bs.sufijo_excel, t3)
-                })
-            else: # local
-                navs = scheduler_cfg_leads.get("navegadores", []) or ["chrome"]
-                for nav in navs:
-                    suffix = "Chrome" if nav == "chrome" else "Firefox" if nav == "firefox" else "Edge"
+            for nav in navs:
+                # Programaciones guardadas con LambdaTest siguen andando: van a su
+                # equivalente en BrowserStack. Los valores nuevos son iphone/android/mac.
+                _bs = bs_dispositivo(_PROGRAMADO_LT_A_BS.get(nav, nav))
+                if _bs is not None:
+                    sessions.append({
+                        "pais": p, "dtype": _bs.dtype, "browser": None,
+                        "device": _bs.sufijo_excel,
+                        "excel": _lead_excel_path(p, _bs.sufijo_excel, t3),
+                    })
+                elif nav in ("chrome", "firefox", "edge"):
+                    suffix = {"chrome": "Chrome", "firefox": "Firefox", "edge": "Edge"}[nav]
                     sessions.append({
                         "pais": p, "dtype": "desktop", "browser": nav, "device": suffix,
                         "excel": _lead_excel_path(p, suffix, t3)
@@ -543,7 +618,9 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
     try:
         _cfg = cargar_config_global()
         _cfg["email_destinatario"] = dest
-        _cfg["enviar_mail"] = enviar_mail
+        _cfg["enviar_mail"] = (
+            bool(ctx.var_enviar_email.get()) if resend_email else enviar_mail
+        )
         # Opt-in real: sólo adjunta lo que el usuario tildó (no forzar True por default).
         _cfg["adjuntar_resultados"] = opciones.adjuntar_resultados
         _cfg["adjuntar_screenshots"] = opciones.adjuntar_capturas
@@ -571,6 +648,7 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
     # Crear modal centrado. El alto se calcula según cuántos mercados hay que mostrar:
     # con alto fijo, a partir del 5º mercado las barras quedaban fuera de la ventana.
     modal = tk.Toplevel(root)
+    _exec_state["progress_modal"] = modal
     modal.overrideredirect(True) # Quitar bordes de Windows
     modal_width = 520
     _n_mercados = max(len({_s["pais"] for _s in active_sessions_list}), 1)
@@ -702,9 +780,33 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
 
 
 
-    unmap_id = root.bind("<Unmap>", lambda e: modal.withdraw() if (e.widget == root and modal.winfo_exists()) else None, add="+")
-    map_id = root.bind("<Map>", lambda e: (modal.deiconify(), modal.lift()) if (e.widget == root and modal.winfo_exists()) else None, add="+")
+    unmap_id = root.bind(
+        "<Unmap>",
+        lambda e: modal.withdraw()
+        if e.widget == root and modal.winfo_exists()
+        else None,
+        add="+",
+    )
+    map_id = root.bind(
+        "<Map>",
+        lambda e: _restaurar_modal_programado_si_visible(root, modal, force=True)
+        if e.widget == root
+        else None,
+        add="+",
+    )
     focus_id = root.bind("<FocusIn>", lambda e: modal.lift() if (modal.winfo_exists() and e.widget.winfo_toplevel() == root and e.widget != modal and not str(e.widget).startswith(str(modal))) else None, add="+")
+
+    def _vigilar_modal_programado():
+        if not modal.winfo_exists():
+            return
+        _restaurar_modal_programado_si_visible(root, modal)
+        try:
+            modal.after(1000, _vigilar_modal_programado)
+        except tk.TclError:
+            return
+
+    if scheduled:
+        modal.after(1000, _vigilar_modal_programado)
 
     def cleanup_root_binds(e=None):
         if e and str(e.widget) != str(modal):
@@ -941,6 +1043,11 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
         _exec_state["running"] = False
         if not modal.winfo_exists():
             return
+        try:
+            set_event_blocking(root, False)
+            root.unbind("<FocusIn>", focus_id)
+        except tk.TclError:
+            pass
         if detenido:
             icon_lbl.config(text="■", fg="#F1948A", font=("Segoe UI", 16, "bold"))
             title_lbl.config(text="Ejecución detenida")
@@ -1059,19 +1166,8 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
                      wraplength=480, justify="left").pack(anchor="w", padx=20, pady=(2, 0))
 
         if scheduled:
-            tk.Label(modal, text="✓ Esta ventana se cierra sola en unos segundos. Los tests programados posteriores se ejecutarán igual.",
+            tk.Label(modal, text="✓ El resultado queda visible hasta que lo cierres. Las siguientes ejecuciones programadas siguen activas.",
                      font=("Segoe UI", 8, "italic"), bg=MODAL_BG, fg="#82E0AA", wraplength=480, justify="left").pack(anchor="w", padx=20, pady=(2, 0))
-            # El modal bloquea toda la interfaz (BlockTag) y sólo se libera al
-            # destruirse. En una corrida automática no hay nadie para cerrarlo, así
-            # que la app quedaba inutilizable hasta que alguien la mirara: se cierra
-            # solo y devuelve el control. El resultado ya quedó en el Excel y el mail.
-            def _autocerrar_modal():
-                try:
-                    if modal.winfo_exists():
-                        modal.destroy()  # el handler <Destroy> saca el BlockTag
-                except Exception:
-                    pass
-            root.after(20000, _autocerrar_modal)
 
         # Banner de email (el backend encola el envío si "Enviar mail" está activo)
         if enviar_mail and not detenido:
@@ -1189,15 +1285,19 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
         if not _rp:
             return
         _entry = {"pais": pais, "navegador": navegador, "viewport": viewport,
-                  "estado": "completado", "excel_path": _rp, "screenshots_dir": None}
+                  "estado": "completado", "excel_path": _rp, "screenshots_dir": None,
+                  "_browserstack": True,
+                  "resumen_ejecucion": {
+                      "ok": int(summary.get("ok", 0)),
+                      "fail": int(summary.get("failed", 0)),
+                      "warn": int(summary.get("warn", 0)),
+                      "total": int(summary.get("total", 0)),
+                      "ok_rows": list(summary.get("ok_rows") or []),
+                      "fail_rows": list(summary.get("fail_rows") or []),
+                      "warn_rows": list(summary.get("warn_rows") or []),
+                  }}
         with _email_lock:
             _email_results.append(_entry)
-        if _email_modo == "por_pais":
-            try:
-                from osocio.interface.helpers_interface import enviar_email_resultados_consolidados
-                enviar_email_resultados_consolidados([_entry])
-            except Exception as _e:
-                log_message(f"[ERROR] email BrowserStack {pais}: {_e}")
 
     def _run_session(sess):
         """Corre una sesión (un Excel de un mercado en un dispositivo)."""
@@ -1246,18 +1346,6 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
                             subtitle_lbl.config(text=_subtitle_text())
                     _ui(_u)
                 form.run(progress_callback=_pcb)
-                if enviar_mail and not stop_event.is_set():
-                    rp = getattr(form, "RESULTADOS_PATH", None)
-                    sd = getattr(form, "SCREENSHOT_DIR", None)
-                    if rp:
-                        _entry = {"pais": sess.get("email_label") or pais,
-                                  "navegador": browser, "viewport": "fullscreen",
-                                  "estado": "completado", "excel_path": rp, "screenshots_dir": sd}
-                        with _email_lock:
-                            _email_results.append(_entry)
-                        if _email_modo == "por_pais":
-                            from osocio.interface.helpers_interface import enviar_email_resultados
-                            enviar_email_resultados(pais, rp, sd, browser=browser, viewport="fullscreen")
                 # Resumen autoritativo por formulario (mismo criterio que colorea el Excel).
                 _summ = getattr(form, "run_summary", None) or {}
                 _ok = int(_summ.get("ok", 0))
@@ -1265,10 +1353,38 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
                 _warn = int(_summ.get("warn", 0))
                 _frows = list(_summ.get("fail_rows", []) or [])
                 _wrows = list(_summ.get("warn_rows", []) or [])
+                _run_error = ""
                 if _ok == 0 and _fail == 0 and _warn == 0:
-                    # Excel sin filas procesadas: contar la sesión como 1 form OK para no romper totales.
-                    _ok = int(sess.get("rows_count", 1) or 1)
-                _bump(pais, _sid, ok=_ok, fail=_fail, fail_rows=_frows, warn=_warn, warn_rows=_wrows)
+                    _fail = max(1, int(sess.get("rows_count", 1) or 1))
+                    _run_error = "No se procesó ningún formulario"
+                _bump(
+                    pais, _sid, ok=_ok, fail=_fail, err=_run_error,
+                    fail_rows=_frows, warn=_warn, warn_rows=_wrows,
+                )
+                if enviar_mail and not stop_event.is_set():
+                    rp = getattr(form, "RESULTADOS_PATH", None)
+                    sd = getattr(form, "SCREENSHOT_DIR", None)
+                    if rp:
+                        _entry = {
+                            "pais": sess.get("email_label") or pais,
+                            "navegador": browser,
+                            "viewport": "fullscreen",
+                            "estado": "completado",
+                            "excel_path": rp,
+                            "screenshots_dir": sd,
+                            "resumen_ejecucion": {
+                                "ok": _ok, "fail": _fail, "warn": _warn,
+                                "total": max(
+                                    int(_summ.get("total", 0)), _ok + _fail + _warn
+                                ),
+                                "ok_rows": list(_summ.get("ok_rows") or []),
+                                "fail_rows": _frows,
+                                "warn_rows": _wrows,
+                                "error": _run_error,
+                            },
+                        }
+                        with _email_lock:
+                            _email_results.append(_entry)
                 _record_retry_fails(pais, device, sess, excel, scheduled, _a_reintentar(_frows, _wrows))
             elif bs_dispositivo(dtype) is not None:
                 # BrowserStack (iPhone / Android / Mac): el mismo motor que los navegadores,
@@ -1349,13 +1465,11 @@ def ejecutar_envio_leads(ctx, scheduled=False, retry_only=None):
                     break
                 _run_market(js)
         _detenido = stop_event.is_set()
-        # Modo consolidado: un único email al terminar TODOS los mercados/dispositivos.
-        if enviar_mail and _email_modo == "consolidado" and _email_results and not _detenido:
-            try:
-                from osocio.interface.helpers_interface import enviar_email_resultados_consolidados
-                enviar_email_resultados_consolidados(list(_email_results))
-            except Exception as _e:
-                log_message(f"[ERROR] email consolidado: {_e}")
+        if enviar_mail:
+            _enviar_emails_de_corrida(
+                list(_email_results), _email_modo, _detenido, resend_email,
+                log_message,
+            )
         _ui(lambda: show_completed(_st["ok"], _st["fail"], _detenido, _st["err"], _st["warn"]))
 
     _exec_state["running"] = True

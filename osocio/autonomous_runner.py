@@ -193,9 +193,12 @@ def obtener_numero_mayor_existente(pais, tipo="excel", basename=None, es_t3=Fals
 def _build_country_command(pais_nombre, env_param, excel_suffix=""):
     extra = ["--excel-suffix", excel_suffix] if excel_suffix else []
     if getattr(sys, 'frozen', False):
-        return [sys.executable, "--run-country", pais_nombre, "--environment", env_param, "--scheduled"] + extra
+        return [
+            sys.executable, "--run-country", pais_nombre, "--environment", env_param,
+            "--scheduled", "--no-email",
+        ] + extra
     return [sys.executable, os.path.join(PROJECT_ROOT, "run.py"), "--run-country", pais_nombre,
-            "--environment", env_param, "--scheduled"] + extra
+            "--environment", env_param, "--scheduled", "--no-email"] + extra
 
 
 def _etiqueta_t3(pais):
@@ -504,12 +507,13 @@ def _cargar_programacion_leads():
     return None
 
 
-def run_once():
+def run_once(schedule_slot=None):
     """Ejecuta la programación guardada UNA sola vez y termina.
 
     Pensado para el Programador de tareas de Windows: el disparo horario lo pone
-    Windows, así que acá no hay loop de espera ni control de slots — si la tarea
-    corrió, se ejecuta. Devuelve 0 si ejecutó algo, 1 si no había nada que hacer.
+    Windows, así que acá no hay loop de espera. Comparte el reclamo del horario
+    con el monitor de la app para que no se ejecuten dos corridas del mismo slot.
+    Devuelve 0 si ejecutó algo, 1 si no había nada que hacer.
     """
     if not acquire_autonomous_lock():
         log_mensaje("⚠️ Ya hay una ejecución autónoma en curso. Se cancela este disparo.")
@@ -521,6 +525,15 @@ def run_once():
         return 1
     if not programacion.get("paises"):
         log_mensaje("⚠️ La programación no tiene mercados seleccionados. Nada que ejecutar.")
+        return 1
+
+    from osocio.utils.scheduling import reclamar_slot_actual
+    slot = reclamar_slot_actual(programacion, "leads", schedule_slot)
+    if slot and not slot[0]:
+        log_mensaje(
+            f"⚠️ El horario {slot[1]} ya fue reclamado por otro scheduler. "
+            "Se cancela esta ejecución duplicada."
+        )
         return 1
 
     log_mensaje("▶ Disparo del Programador de Windows — ejecución única de Envío de Leads")

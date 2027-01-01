@@ -32,6 +32,19 @@ def test_un_navegador_local_no_es_de_la_nube():
         assert not dispositivos.es_browserstack(nombre)
 
 
+@pytest.mark.parametrize(
+    "plataforma",
+    ["iphone", "android", "mac"],
+)
+def test_el_runner_programado_reconoce_las_plataformas_browserstack(plataforma):
+    from osocio.autonomous_runner import _dispositivo_bs
+
+    dispositivo = _dispositivo_bs(plataforma)
+
+    assert dispositivo is not None
+    assert dispositivo.plataforma == plataforma
+
+
 def test_la_seleccion_guardada_con_lambdatest_pasa_a_browserstack():
     viejo = {"chrome": True, "mac lt": True, "android lt": False}
     assert dispositivos.migrar_seleccion(viejo) == {"chrome": True, "mac bs": True,

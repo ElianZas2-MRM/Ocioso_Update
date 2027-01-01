@@ -50,6 +50,49 @@ def test_corrida_completa_toma_las_filas_en_rojo(tmp_path):
     assert filas == [3]
 
 
+def test_corrida_programada_se_lee_con_el_prefijo_automatizacion(tmp_path):
+    entrada = str(tmp_path / "entrada.xlsx")
+    carpeta = str(tmp_path / "resultados")
+    _entrada(entrada, [(L1, F1, "Ana"), (L2, F2, "Bea")])
+    _resultado(
+        carpeta,
+        "Automatizacion_Brasil_Chrome1.xlsx",
+        [(L1, F1, VERDE), (L2, F2, ROJO)],
+    )
+
+    resultado, filas = fallidas_desde_resultados(
+        carpeta, "Brasil", "chrome", entrada, programada=True
+    )
+
+    assert os.path.basename(resultado) == "Automatizacion_Brasil_Chrome1.xlsx"
+    assert filas == [3]
+    assert fallidas_desde_resultados(carpeta, "Brasil", "chrome", entrada) == (None, [])
+
+
+def test_reintento_de_ui_actualiza_fallos_de_la_corrida_programada(tmp_path):
+    entrada = str(tmp_path / "entrada.xlsx")
+    carpeta = str(tmp_path / "resultados")
+    _entrada(entrada, [(L1, F1, "Ana"), (L2, F2, "Bea")])
+    _resultado(
+        carpeta,
+        "Automatizacion_Brasil_Chrome1.xlsx",
+        [(L1, F1, VERDE), (L2, F2, ROJO)],
+    )
+    _resultado(
+        carpeta,
+        "resultados_Brasil_Chrome2.xlsx",
+        [(L2, F2, VERDE)],
+        fila_original=[3],
+    )
+
+    resultado, filas = fallidas_desde_resultados(
+        carpeta, "Brasil", "chrome", entrada, programada=True
+    )
+
+    assert os.path.basename(resultado) == "Automatizacion_Brasil_Chrome1.xlsx"
+    assert filas == []
+
+
 def test_toma_los_cambios_del_excel_hechos_despues_de_la_corrida(tmp_path):
     entrada = str(tmp_path / "entrada.xlsx")
     _resultado(str(tmp_path / "resultados"), "resultados_Brasil_Chrome1.xlsx",

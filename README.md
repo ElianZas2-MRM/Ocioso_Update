@@ -59,6 +59,8 @@ Al abrir, vas a ver la barra superior con el logo, el campo de **Email destinata
 
 Es la pestaña principal: rellena y envía los formularios reales usando los Excels de datos generados.
 
+Para los formularios **RAQ estándar** de todos los mercados, si un envío no queda confirmado, la app recarga la landing y vuelve a completar el formulario: hasta **2 intentos totales** fuera de Brasil y **3 intentos totales** en Brasil. No aplica a formularios eléctricos, de camiones ni otros formularios que no sean el RAQ estándar. Si aparece el mensaje conocido de Brasil *“Não conseguimos concluir seu envio neste momento”*, el resultado final conserva el texto exacto del popup si se agotan los intentos. Aplica tanto al envío manual como al programado.
+
 ![Envío de Leads](docs/screenshots/01_envio_de_leads.png)
 
 **Paso a paso:**
@@ -412,7 +414,7 @@ Esta pestaña cuenta con dos sub-pestañas internas:
 
 **Paso a paso:**
 
-1. **MERCADOS** y **DISPOSITIVOS / NAVEGADORES**: mismos selectores que en "Envío de Leads". La programación ofrece solo los navegadores locales (Chrome/Firefox/Edge).
+1. **MERCADOS** y **DISPOSITIVOS / NAVEGADORES**: se pueden combinar Chrome/Firefox/Edge locales con **iPhone BS, Android BS y Mac BS**. Las ejecuciones cloud usan las credenciales locales de BrowserStack; no se guardan en la programación.
 2. **⚙ Configurar automatización**: abre el calendario semanal.
    - **Días (Lun a Dom)**: hacé click en un día para abrir su panel de horarios (vuelve a hacer click para cerrarlo). Debajo de cada día ves un estado: `—` (nada programado), `N sel.` (N horarios elegidos), o `● abierto` (el que tenés desplegado ahora).
    - **Horarios del día abierto**: una grilla de botones cada 15 minutos (00:00 a 23:45) — click para tildar/destildar un horario, se pone de color y con relieve "apretado" cuando está activo. Podés elegir tantos horarios como quieras en el mismo día.
@@ -432,7 +434,8 @@ Esta pestaña cuenta con dos sub-pestañas internas:
    - **Guardar configuración**: guarda el calendario armado. Antes de guardar, la app valida que ya existan los Excel necesarios en `data/` para cada combinación país + dispositivo elegida (si falta alguno, avisa "Archivos Excel Faltantes").
 3. Una vez guardada, en la pestaña principal aparece la tarjeta **"Programado en background"** con un resumen del próximo disparo (día, hora, modo, mercados).
 4. **Programar test automático**: activa la programación. El botón cambia a **Iniciar ahora** (para disparar ya, sin esperar el horario) + **Desactivar**.
-5. **La app tiene que estar abierta** para que el monitor (revisa cada 5 segundos) detecte el horario y dispare la ejecución — si estaba cerrada, al reabrirla corre el horario pendiente del día.
+5. El monitor interno necesita que la app esté abierta. También se puede registrar el **Programador de Windows** para disparar la ejecución con Osocio cerrado; Windows requiere que la sesión esté iniciada y que el equipo no esté suspendido.
+6. **Reintentar fallidos programados**: desde el footer de esta pestaña se pueden volver a ejecutar solo las filas fallidas de los mercados y dispositivos programados. Se crea un resultado nuevo y se manda un resumen consolidado por email.
 
 ---
 
@@ -500,6 +503,16 @@ La parte de abajo de la pestaña, con el cuadro de URLs y la barra de acciones:
 ![Generar Excels — parte inferior](docs/screenshots/41_generar_excels_abajo.png)
 
 ---
+
+## Pestaña: Extraer Dealers Brasil
+
+Exporta a Excel los catálogos de regiones, ciudades y dealers de los formularios brasileños soportados. Está en **Herramientas → Extraer Dealers Brasil**, separada de **Comparar Dealers vs Form**.
+
+1. Elegí el origen **GM Forms**, **GM Front** o ambos.
+2. Para GM Front, elegí el navegador local que se usará para consultar el catálogo.
+3. Apretá **Extraer Dealers** y seleccioná dónde guardar el Excel.
+
+Se extraen los tres formularios disponibles (Spark EUV, Blazer EV y RAQ Elétricos). El Excel resultante incluye IDs y nombres, con una pestaña por formulario y por origen cuando se extraen ambos. Después podés elegir ese archivo manualmente en **Comparar Dealers vs Form**.
 
 ## Pestaña: Comparar Dealers vs Form
 
