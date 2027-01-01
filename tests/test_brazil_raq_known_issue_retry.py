@@ -25,6 +25,43 @@ def test_reconoce_solo_el_raq_gm_forms_de_brasil():
     )
 
 
+def test_reconoce_raq_estandar_y_excluye_variantes_no_objetivo():
+    assert BaseFormFiller._is_raq_submission(
+        "https://www.chevrolet.cl/solicitar-cotizacion",
+        "https://secure-developments.com/commonwealth/chile/gm_front/form/raq-nuevo",
+    )
+    assert BaseFormFiller._is_raq_submission(
+        "https://www.chevrolet.com.br/solicitar-contato",
+        "https://secure-developments.com/commonwealth/brasil/gm_forms/raq",
+    )
+    assert not BaseFormFiller._is_raq_submission(
+        "https://www.chevrolet.com.br/eletrico/solicitar-contato",
+        "https://secure-developments.com/commonwealth/brasil/gm_forms/raq-eletricos",
+    )
+    assert not BaseFormFiller._is_raq_submission(
+        "",
+        "https://secure-developments.com/commonwealth/chile/gm_forms/camiones-raq",
+    )
+    assert not BaseFormFiller._is_raq_submission(
+        "https://www.chevrolet.cl/solicitar-cotizacion",
+        "https://secure-developments.com/commonwealth/chile/gm_forms/camiones-raq",
+    )
+
+
+def test_limite_de_intentos_raq_por_mercado():
+    filler = BaseFormFiller.__new__(BaseFormFiller)
+    filler.config = {"pais": "Chile"}
+    assert filler._raq_total_attempts(
+        "https://www.chevrolet.cl/solicitar-cotizacion",
+        "https://secure-developments.com/commonwealth/chile/gm_front/form/raq-nuevo",
+    ) == 2
+
+    filler.config = {"pais": "Brasil"}
+    assert filler._raq_total_attempts(
+        LANDING_URL, RAQ_URL
+    ) == 3
+
+
 def test_detecta_el_copy_con_y_sin_tildes_solo_en_el_raq():
     filler = BaseFormFiller.__new__(BaseFormFiller)
     body = MagicMock()
@@ -122,8 +159,8 @@ def test_reintenta_dos_veces_mas_y_se_detiene_al_enviar():
         ("Lead enviado correctamente", "typage.png"),
     ])
 
-    result, ty_page, _landing, last_error = filler._retry_brazil_raq_submission(
-        {}, LANDING_URL, RAQ_URL, 1, True, False
+    result, ty_page, _landing, last_error = filler._retry_raq_submission(
+        {}, LANDING_URL, RAQ_URL, 1, True, False, 3
     )
 
     assert (result, ty_page, last_error) == ("Lead enviado correctamente", "typage.png", "")
@@ -145,8 +182,8 @@ def test_reintenta_dos_veces_mas_y_se_detiene_al_enviar():
 def test_reintento_sin_iframe_tambien_repite_el_cta_antes_de_llenar():
     filler = _retry_filler([("Lead enviado correctamente", "typage.png")])
 
-    result, ty_page, _landing, last_error = filler._retry_brazil_raq_submission(
-        {}, LANDING_URL, RAQ_URL, 1, False, False
+    result, ty_page, _landing, last_error = filler._retry_raq_submission(
+        {}, LANDING_URL, RAQ_URL, 1, False, False, 2
     )
 
     assert (result, ty_page, last_error) == ("Lead enviado correctamente", "typage.png", "")
@@ -162,8 +199,8 @@ def test_persistencia_del_issue_agota_los_dos_reintentos():
         ("ERROR_BRAZIL_RAQ_KNOWN: popup", None),
     ])
 
-    result, ty_page, _landing, last_error = filler._retry_brazil_raq_submission(
-        {}, LANDING_URL, RAQ_URL, 1, True, False
+    result, ty_page, _landing, last_error = filler._retry_raq_submission(
+        {}, LANDING_URL, RAQ_URL, 1, True, False, 3
     )
 
     assert result == ""
@@ -171,6 +208,22 @@ def test_persistencia_del_issue_agota_los_dos_reintentos():
     assert last_error == "ERROR_BRAZIL_RAQ_KNOWN: popup"
     assert filler.submit_and_verify_form.call_count == 2
     assert filler.process_landing_page.call_count == 2
+
+
+def test_mercados_fuera_de_brasil_hacen_un_solo_reintento_completo():
+    filler = _retry_filler([
+        ("sin confirmación", None),
+    ])
+    chile_landing = "https://www.chevrolet.cl/solicitar-cotizacion"
+    chile_form = "https://secure-developments.com/commonwealth/chile/gm_front/form/raq-nuevo"
+
+    result, ty_page, _landing, last_error = filler._retry_raq_submission(
+        {}, chile_landing, chile_form, 1, True, False, 2
+    )
+
+    assert (result, ty_page, last_error) == ("", None, "sin confirmación")
+    assert filler.submit_and_verify_form.call_count == 1
+    assert filler.process_landing_page.call_count == 1
 
 
 def test_falla_de_captura_no_impide_el_reintento_de_envio():
@@ -181,8 +234,8 @@ def test_falla_de_captura_no_impide_el_reintento_de_envio():
         "captura no disponible"
     )
 
-    result, ty_page, _landing, last_error = filler._retry_brazil_raq_submission(
-        {}, LANDING_URL, RAQ_URL, 1, True, False
+    result, ty_page, _landing, last_error = filler._retry_raq_submission(
+        {}, LANDING_URL, RAQ_URL, 1, True, False, 2
     )
 
     assert (result, ty_page, last_error) == ("Lead enviado correctamente", "typage.png", "")

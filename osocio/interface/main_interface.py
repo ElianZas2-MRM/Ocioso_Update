@@ -1975,9 +1975,31 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
     sched_mode_btns = {"semanal": {}, "masivo": {}}
     sched_navs_btns = {"semanal": {}, "masivo": {}}
 
-    _NAV_OPTS = [("Chrome", "chrome"), ("Firefox", "firefox"), ("Edge", "edge")]
+    from osocio.providers.browserstack.dispositivos import (
+        DISPOSITIVOS_BS as _SCHED_BS,
+        por_cualquier_nombre as _sched_bs_by_name,
+    )
+    _LOCAL_NAV_OPTS = [("Chrome", "chrome"), ("Firefox", "firefox"), ("Edge", "edge")]
+    _NAV_OPTS = _LOCAL_NAV_OPTS + [
+        (device.etiqueta, device.plataforma) for device in _SCHED_BS
+    ]
     _NAV_TEXT = {val: txt for txt, val in _NAV_OPTS}
+    _SCHED_BS_VALUES = {device.plataforma for device in _SCHED_BS}
     _MODE_OPTS = [("☰ SECUENCIAL", "consecutivo"), ("⚡ PARALELO", "paralelo")]
+
+    def _normalizar_navegadores_sched(values):
+        normalized = set()
+        for value in values or []:
+            key = str(value or "").strip().lower()
+            if key in ("chrome", "firefox", "edge"):
+                normalized.add(key)
+            elif key in ("lambdatest_mac", "lambdatest_android"):
+                normalized.add(key.replace("lambdatest_", ""))
+            else:
+                device = _sched_bs_by_name(key)
+                if device is not None:
+                    normalized.add(device.plataforma)
+        return [value for _, value in _NAV_OPTS if value in normalized] or ["chrome"]
 
     def _cfg_for(sub):
         return scheduler_cfg_masivo if sub == "masivo" else scheduler_cfg_leads
@@ -2008,14 +2030,20 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
 
     def toggle_sched_nav(val, sub="semanal"):
         cfg = _cfg_for(sub)
-        navs = list(cfg.get("navegadores") or ["chrome"])
+        navs = _normalizar_navegadores_sched(cfg.get("navegadores"))
         if val in navs:
             if len(navs) > 1:
                 navs.remove(val)
         else:
             navs.append(val)
-        cfg["dispositivo"] = "local"
         cfg["navegadores"] = [n for _, n in _NAV_OPTS if n in navs] or ["chrome"]
+        has_bs = any(n in _SCHED_BS_VALUES for n in cfg["navegadores"])
+        has_local = any(n not in _SCHED_BS_VALUES for n in cfg["navegadores"])
+        cfg["dispositivo"] = (
+            "mixto" if has_bs and has_local
+            else "browserstack" if has_bs
+            else "local"
+        )
         _refresh_prog()
 
     # ====================================================
@@ -2135,7 +2163,8 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
                  bg=CARD_BG_COLOR, fg=TEXT_SECONDARY).pack(anchor="w")
         nav_row = Marco(col_nav, bg=CARD_BG_COLOR)
         nav_row.pack(anchor="w", pady=(4, 2))
-        for txt, val in _NAV_OPTS:
+        nav_options = _LOCAL_NAV_OPTS if is_mas else _NAV_OPTS
+        for txt, val in nav_options:
             b = BotonRedondo(nav_row, text="◉ " + txt, font=("Segoe UI", 8, "bold"), bg=BUTTON_INACTIVE,
                           fg=TEXT_SECONDARY, relief="flat", bd=0, activebackground=BUTTON_HOVER,
                           activeforeground="white", padx=10, pady=4, cursor="hand2",
@@ -2232,8 +2261,22 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
                 w.destroy()
             _mk_sched_badge(bframe, "🎯 MODO: REVISIÓN MASIVA" if sub == "masivo" else "🎯 MODO: ENVÍO DE LEADS",
                             "white", ACCENT_COLOR, BUTTON_ACTIVE)
-            _mk_sched_badge(bframe, "💻 LOCAL (" + " + ".join(n.upper() for n in navs) + ")",
-                            TEXT_SECONDARY, BORDER_COLOR)
+            local_navs = [n for n in navs if n not in _SCHED_BS_VALUES]
+            bs_navs = [n for n in navs if n in _SCHED_BS_VALUES]
+            if local_navs:
+                _mk_sched_badge(
+                    bframe,
+                    "💻 LOCAL (" + " + ".join(_NAV_TEXT.get(n, n.upper()) for n in local_navs) + ")",
+                    TEXT_SECONDARY,
+                    BORDER_COLOR,
+                )
+            if bs_navs:
+                _mk_sched_badge(
+                    bframe,
+                    "☁ BROWSERSTACK (" + " + ".join(_NAV_TEXT.get(n, n.upper()) for n in bs_navs) + ")",
+                    BADGE_TEAL,
+                    BADGE_TEAL,
+                )
             _mk_sched_badge(bframe, "PARALELO" if modo == "paralelo" else "SECUENCIAL", BADGE_TEAL, BADGE_TEAL)
             sel_codes = [p_codes[p] for p in paises_list if selected_countries.get(p)]
             _mk_sched_badge(bframe, "MERCADOS   " + (", ".join(sel_codes) if sel_codes else "(ninguno)"),
@@ -2454,9 +2497,26 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
         if ex_leads and ex_leads.get("tipo") == "semanal":
             scheduler_cfg_leads["horarios"] = ex_leads.get("horarios", {})
             scheduler_cfg_leads["paises"] = ex_leads.get("paises", [])
-            scheduler_cfg_leads["dispositivo"] = ex_leads.get("dispositivo", "local")
+            _saved_dispositivo = ex_leads.get("dispositivo", "local")
             scheduler_cfg_leads["modo_excel"] = ex_leads.get("modo_mercados") or ex_leads.get("modo_excel", "consecutivo")
-            scheduler_cfg_leads["navegadores"] = ex_leads.get("navegadores", ["chrome"])
+            _saved_navegadores = ex_leads.get("navegadores")
+            if not _saved_navegadores:
+                _saved_navegadores = (
+                    [_saved_dispositivo]
+                    if _saved_dispositivo not in ("local", "mixto", "browserstack")
+                    else ["chrome"]
+                )
+            scheduler_cfg_leads["navegadores"] = _normalizar_navegadores_sched(
+                _saved_navegadores
+            )
+            _loaded_navs = scheduler_cfg_leads["navegadores"]
+            _loaded_has_bs = any(n in _SCHED_BS_VALUES for n in _loaded_navs)
+            _loaded_has_local = any(n not in _SCHED_BS_VALUES for n in _loaded_navs)
+            scheduler_cfg_leads["dispositivo"] = (
+                "mixto" if _loaded_has_bs and _loaded_has_local
+                else "browserstack" if _loaded_has_bs
+                else "local"
+            )
             var_sched_t3.set(bool(ex_leads.get("t3_also", False)))
             prog_state_leads["mode"] = "activado"
             # Reflejar en las pastillas los mercados realmente programados. Sin esto
@@ -2479,9 +2539,26 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
         if ex_mas and ex_mas.get("tipo") == "semanal":
             scheduler_cfg_masivo["horarios"] = ex_mas.get("horarios", {})
             scheduler_cfg_masivo["paises"] = ex_mas.get("paises", [])
-            scheduler_cfg_masivo["dispositivo"] = ex_mas.get("dispositivo", "local")
+            _saved_dispositivo = ex_mas.get("dispositivo", "local")
             scheduler_cfg_masivo["modo_excel"] = ex_mas.get("modo_mercados") or ex_mas.get("modo_excel", "consecutivo")
-            scheduler_cfg_masivo["navegadores"] = ex_mas.get("navegadores", ["chrome"])
+            _saved_navegadores = ex_mas.get("navegadores")
+            if not _saved_navegadores:
+                _saved_navegadores = (
+                    [_saved_dispositivo]
+                    if _saved_dispositivo not in ("local", "mixto", "browserstack")
+                    else ["chrome"]
+                )
+            scheduler_cfg_masivo["navegadores"] = _normalizar_navegadores_sched(
+                _saved_navegadores
+            )
+            _loaded_navs = scheduler_cfg_masivo["navegadores"]
+            _loaded_has_bs = any(n in _SCHED_BS_VALUES for n in _loaded_navs)
+            _loaded_has_local = any(n not in _SCHED_BS_VALUES for n in _loaded_navs)
+            scheduler_cfg_masivo["dispositivo"] = (
+                "mixto" if _loaded_has_bs and _loaded_has_local
+                else "browserstack" if _loaded_has_bs
+                else "local"
+            )
             prog_state_masivo["mode"] = "activado"
     except Exception:
         pass
@@ -3247,7 +3324,7 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
         return targets
 
     # Ejecución real de leads (desktop + BrowserStack) con el modal de progreso
-    def execute_send_leads(scheduled=False, retry_only=None):
+    def execute_send_leads(scheduled=False, retry_only=None, resend_email=False):
         """Delegado a osocio/interface/envio_leads.py.
 
         El cuerpo real vive alla; aca se arma el contexto con lo que necesita del
@@ -3292,7 +3369,12 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
             var_url_parallel=var_url_parallel,
             var_ver_navegador=var_ver_navegador,
         )
-        return ejecutar_envio_leads(ctx, scheduled=scheduled, retry_only=retry_only)
+        return ejecutar_envio_leads(
+            ctx,
+            scheduled=scheduled,
+            retry_only=retry_only,
+            resend_email=resend_email,
+        )
 
     def _al_cambiar_modo():
         """Cambió T1 ⇄ T3: se muestran/esconden los toggles que solo son de T1 y se
@@ -3411,6 +3493,98 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
             return
         execute_send_leads(retry_only=targets)
 
+    def _retry_failed_scheduled_leads():
+        """Busca los fallos de la última corrida programada y reintenta solo esas filas."""
+        if _exec_state.get("running"):
+            return
+        from osocio.autonomous_runner import is_autonomous_running
+        if is_autonomous_running():
+            messagebox.showwarning(
+                "Reintentar fallidos programados",
+                "Ya hay una ejecución autónoma activa. Esperá a que termine antes de reintentar.",
+            )
+            return
+
+        from osocio.providers.browserstack.dispositivos import por_cualquier_nombre
+        from osocio.utils.reintento_fallidos import fallidas_desde_resultados
+
+        paises = list(scheduler_cfg_leads.get("paises", [])) or [
+            pais for pais, selected in selected_countries.items() if selected
+        ]
+        navs = scheduler_cfg_leads.get("navegadores", []) or ["chrome"]
+        variants = [""]
+        if var_sched_t3.get():
+            variants.append("_T3")
+
+        legacy_bs = {"lambdatest_mac": "mac", "lambdatest_android": "android"}
+        targets = {}
+        carpeta = os.path.join(BASE_DIR, "resultados")
+        for pais in paises:
+            for raw_nav in navs:
+                nav = legacy_bs.get(str(raw_nav).strip().lower(), raw_nav)
+                dispositivo = por_cualquier_nombre(nav)
+                if dispositivo is not None:
+                    suffix = dispositivo.sufijo_excel
+                    resultado_nav = dispositivo.navegador
+                else:
+                    resultado_nav = str(nav).strip().lower()
+                    suffix = {
+                        "chrome": "Chrome",
+                        "firefox": "Firefox",
+                        "edge": "Edge",
+                    }.get(resultado_nav)
+                    if suffix is None:
+                        continue
+
+                for variant in variants:
+                    device_label = suffix + (f"·{variant.lstrip('_')}" if variant else "")
+                    entrada = _lead_excel_path(pais, suffix, variant)
+                    resultado, filas = fallidas_desde_resultados(
+                        carpeta,
+                        pais,
+                        resultado_nav,
+                        entrada,
+                        variant,
+                        log=log_message,
+                        programada=True,
+                    )
+                    if filas:
+                        targets[(pais, device_label)] = filas
+                        _exec_state.setdefault("last_fails", {})[(pais, device_label)] = {
+                            "excel": entrada,
+                            "rows": filas,
+                        }
+                        log_message(
+                            f"[INFO] Reintentar fallidos programados: {pais} · {device_label}: "
+                            f"filas {filas} ({os.path.basename(resultado)})"
+                        )
+                    elif resultado is not None:
+                        _exec_state.setdefault("last_fails", {}).pop(
+                            (pais, device_label), None
+                        )
+
+        if not targets:
+            messagebox.showinfo(
+                "Reintentar fallidos programados",
+                "No se encontraron fallos de la última ejecución programada para los "
+                "mercados y dispositivos guardados.",
+            )
+            return
+
+        total_rows = sum(len(rows) for rows in targets.values())
+        detalle = "\n".join(
+            f"• {pais} · {device}: {len(rows)} fila(s)"
+            for (pais, device), rows in sorted(targets.items())
+        )
+        if not messagebox.askyesno(
+            "Reintentar fallidos programados",
+            f"Se van a reintentar {total_rows} fila(s) en {len(targets)} combinación(es):\n\n"
+            f"{detalle}\n\nSe generarán resultados nuevos y se enviará un resumen por email. "
+            "¿Continuar?",
+        ):
+            return
+        execute_send_leads(retry_only=targets, resend_email=True)
+
     btn_retry_leads = BotonRedondo(d_header, text=" REINTENTAR FALLIDOS", compound="left",
                                  font=("Segoe UI", 9, "bold"), bg="#3D2E1A", fg="#F8C471",
                                  relief="flat", bd=0, activebackground="#5A431F", activeforeground="#F8C471",
@@ -3418,6 +3592,24 @@ def iniciar_interfaz(autostart_leads=False, scheduled_slot=None):
     btn_retry_leads.pack(side="right", padx=(6, 0))
     btn_retry_leads.bind("<Enter>", lambda e: btn_retry_leads.config(bg="#5A431F") if btn_retry_leads['state'] == "normal" else None)
     btn_retry_leads.bind("<Leave>", lambda e: btn_retry_leads.config(bg="#3D2E1A") if btn_retry_leads['state'] == "normal" else None)
+
+    btn_retry_sched = BotonRedondo(
+        btn_frame_leads,
+        text=" Reintentar fallidos programados",
+        compound="left",
+        font=("Segoe UI", 9, "bold"),
+        bg="#3D2E1A",
+        fg="#F8C471",
+        relief="flat",
+        bd=0,
+        activebackground="#5A431F",
+        activeforeground="#F8C471",
+        padx=14,
+        pady=6,
+        cursor="hand2",
+        command=_retry_failed_scheduled_leads,
+    )
+    btn_retry_sched.pack(side="left", padx=6)
 
     def refresh_execute_state():
         if any(selected_countries.values()):

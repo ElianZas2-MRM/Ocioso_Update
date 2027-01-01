@@ -611,6 +611,69 @@ def problema_de_analisis(errores):
     return ""
 
 
+def _aplicar_resumen_ejecucion(errores, resumen):
+    """Usa el veredicto del motor, que es el mismo que alimenta la UI, en el email."""
+    if not isinstance(resumen, dict):
+        return errores
+
+    por_linea = {}
+    for campo in ("detalles_ok", "detalles", "detalles_avisos"):
+        for detalle in errores.get(campo) or []:
+            linea = detalle.get("linea")
+            if linea is not None:
+                por_linea[int(linea)] = detalle
+
+    def detalles_de(filas, fallback, es_exito=False):
+        if filas is None:
+            return errores.get(fallback) or []
+        detalles = []
+        for fila in filas:
+            if isinstance(fila, dict):
+                linea = int(fila.get("row", fila.get("linea", 0)) or 0)
+                base = por_linea.get(linea, {})
+                detalles.append({
+                    "linea": linea,
+                    "url": fila.get("url") or base.get("url", ""),
+                    "url_secure": fila.get("url_form") or base.get("url_secure", ""),
+                    "error": "" if es_exito else fila.get("reason") or base.get("error", ""),
+                })
+            else:
+                linea = int(fila)
+                base = dict(por_linea.get(linea, {}))
+                base["linea"] = linea
+                if es_exito:
+                    base["error"] = ""
+                detalles.append(base)
+        return detalles
+
+    actualizado = dict(errores)
+    actualizado["exitosos"] = int(resumen.get("ok", 0))
+    actualizado["con_errores"] = int(resumen.get("fail", 0))
+    actualizado["con_avisos"] = int(resumen.get("warn", 0))
+    if resumen.get("error") and not actualizado["con_errores"]:
+        actualizado["con_errores"] = 1
+    actualizado["total"] = max(
+        int(resumen.get("total", errores.get("total", 0))),
+        actualizado["exitosos"] + actualizado["con_errores"] + actualizado["con_avisos"],
+    )
+    actualizado["detalles_ok"] = detalles_de(
+        resumen.get("ok_rows"), "detalles_ok", es_exito=True
+    )
+    actualizado["detalles"] = detalles_de(resumen.get("fail_rows"), "detalles")
+    actualizado["detalles_avisos"] = detalles_de(
+        resumen.get("warn_rows"), "detalles_avisos"
+    )
+    actualizado["detalles_form"] = [
+        d for d in errores.get("detalles_form") or []
+        if int(d.get("linea", 0)) in {
+            int(f.get("row", f.get("linea", 0)) or 0)
+            for f in resumen.get("fail_rows") or []
+            if isinstance(f, dict)
+        }
+    ]
+    return actualizado
+
+
 def analizar_errores_excel(ruta_excel):
     """
     Analiza el Excel y reporta los errores indicando la URL y el mensaje de error.
@@ -1365,7 +1428,8 @@ def _build_url_table_html(items):
     )
 
 
-def enviar_email_resultados(pais, excel_path, screenshots_dir, browser=None, viewport=None):
+def enviar_email_resultados(pais, excel_path, screenshots_dir, browser=None, viewport=None,
+                            resumen_ejecucion=None):
     """
     Envía un email con los resultados de la ejecución del formulario.
 
@@ -1384,7 +1448,9 @@ def enviar_email_resultados(pais, excel_path, screenshots_dir, browser=None, vie
         if screenshots_dir and not os.path.exists(screenshots_dir):
             print(f"⚠️ No se encontró la carpeta de screenshots: {screenshots_dir}")
 
-        errores = analizar_errores_excel(excel_path)
+        errores = _aplicar_resumen_ejecucion(
+            analizar_errores_excel(excel_path), resumen_ejecucion
+        )
         exitosos = int(errores.get('exitosos', 0))
         con_errores = int(errores.get('con_errores', 0))
         # Un Excel que no se pudo leer (o sin filas) nunca es PASS.
@@ -1533,7 +1599,7 @@ def _label_navegador(navegador, viewport):
     return nav_label, vp_label
 
 
-def enviar_email_resultados_consolidados(resultados_ejecucion):
+def enviar_email_resultados_consolidados(resultados_ejecucion, forzar=False):
     """
     Envía un único email consolidado con resultados de múltiples ejecuciones.
 
@@ -1545,6 +1611,8 @@ def enviar_email_resultados_consolidados(resultados_ejecucion):
             - navegador (opcional)
             - viewport (opcional)
             - estado (opcional)
+    forzar: permite enviar el resumen de un reintento solicitado aunque el envío
+        global de emails esté desactivado; no cambia esa preferencia guardada.
     """
     try:
         if not resultados_ejecucion:
@@ -1557,7 +1625,7 @@ def enviar_email_resultados_consolidados(resultados_ejecucion):
         adjuntar_resultados = bool(config.get("adjuntar_resultados", True))
         adjuntar_screenshots = bool(config.get("adjuntar_screenshots", True))
 
-        if not enviar_mail:
+        if not enviar_mail and not forzar:
             print("📭 Envío de email DESHABILITADO por Configuración Global. Se omite el envío consolidado.")
             return True
 
@@ -1586,7 +1654,10 @@ def enviar_email_resultados_consolidados(resultados_ejecucion):
                 pais_errores[pais] = pais_errores.get(pais, 0) + 1
                 continue
 
-            errores = analizar_errores_excel(excel_path)
+            errores = _aplicar_resumen_ejecucion(
+                analizar_errores_excel(excel_path),
+                resultado.get("resumen_ejecucion"),
+            )
             exitosos = int(errores.get("exitosos", 0))
             con_errores = int(errores.get("con_errores", 0))
             # Un Excel que no se pudo leer (o sin filas) nunca es PASS: antes contaba como

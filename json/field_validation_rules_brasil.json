@@ -1766,6 +1766,26 @@
       "error_message_patterns": [],
       "error_config": {},
       "error_priority": []
+    },
+    "I0116": {
+      "descripcion": "Ingresa tu nombre de usuario",
+      "campo": "i0116",
+      "element_id": "i0116",
+      "regex_full": "",
+      "regex_char": "",
+      "test_text": "",
+      "dropdown": false,
+      "dropdown_error_message": "",
+      "dependencies": [],
+      "paises": [
+        "Brasil"
+      ],
+      "teclado_mobile": false,
+      "rules": {},
+      "error_messages": {},
+      "error_message_patterns": [],
+      "error_config": {},
+      "error_priority": []
     }
   }
 }

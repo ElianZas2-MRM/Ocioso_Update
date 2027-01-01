@@ -412,7 +412,10 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
         self.RESULTADOS_PATH = None
         self.RUN_NUMBER = None
         # Resumen por formulario de la última corrida (lo consume la UI para el modal detallado).
-        self.run_summary = {"ok": 0, "fail": 0, "warn": 0, "total": 0, "fail_rows": [], "warn_rows": []}
+        self.run_summary = {
+            "ok": 0, "fail": 0, "warn": 0, "total": 0,
+            "ok_rows": [], "fail_rows": [], "warn_rows": [],
+        }
         # Lo setea la ventana de la corrida: con "Detener" (o al cerrarla) se frena ANTES de
         # tocar Enviar y no se sigue con las filas que faltan. Sin esto la sesión en curso
         # terminaba todas sus filas y mandaba los leads igual.
@@ -4606,6 +4609,60 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
         except ValueError:
             return False
 
+    @staticmethod
+    def _is_raq_submission(*urls):
+        from urllib.parse import unquote, urlsplit
+
+        raq_form_paths = {"raq", "raq-nuevo", "raq-revamp"}
+        raq_landing_paths = {
+            "solicitar-contato",
+            "solicitar-contacto",
+            "solicitar-cotacao",
+            "solicitar-cotizacion",
+        }
+        excluded_markers = ("eletrico", "electric", "camiones", "pda-")
+        paths = []
+        for url in urls:
+            try:
+                path = unquote(urlsplit(str(url or "").strip()).path).casefold().rstrip("/")
+            except ValueError:
+                continue
+            folded_path = unicodedata.normalize("NFD", path)
+            folded_path = "".join(
+                char for char in folded_path if unicodedata.category(char) != "Mn"
+            )
+            paths.append(folded_path)
+
+        for path in paths:
+            final_segment = path.rsplit("/", 1)[-1]
+            if (
+                final_segment in raq_form_paths
+                and not any(marker in path for marker in excluded_markers)
+            ):
+                return True
+        if any(
+            "raq" in path.rsplit("/", 1)[-1]
+            and path.rsplit("/", 1)[-1] not in raq_form_paths
+            for path in paths
+        ):
+            return False
+        return any(
+            path.rsplit("/", 1)[-1] in raq_landing_paths
+            and not any(marker in path for marker in excluded_markers)
+            for path in paths
+        )
+
+    def _raq_total_attempts(self, landing_url, expected_form_url):
+        if not self._is_raq_submission(landing_url, expected_form_url):
+            return 0
+        country = unicodedata.normalize(
+            "NFD", str((self.config or {}).get("pais", "")).casefold()
+        )
+        country = "".join(
+            char for char in country if unicodedata.category(char) != "Mn"
+        )
+        return 3 if country in {"brasil", "brazil", "br"} else 2
+
     def _detect_brazil_raq_known_issue(self, expected_form_url):
         if not self._is_brazil_raq_form_url(expected_form_url):
             return False
@@ -4628,7 +4685,7 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
             f"Mensaje: «{cls._BRAZIL_RAQ_SEND_ERROR_COPY}»"
         )
 
-    def _retry_brazil_raq_submission(
+    def _retry_raq_submission(
         self,
         form_data,
         landing_url,
@@ -4636,15 +4693,16 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
         ss_counter,
         use_iframe,
         is_libro_reclamaciones,
+        total_attempts,
     ):
-        """Reload and refill the complete Brazil RAQ flow for its two extra attempts."""
+        """Reload and refill a complete RAQ flow for each remaining attempt."""
         form_inserto_name = ""
         last_error = ""
-        for attempt in (2, 3):
+        for attempt in range(2, total_attempts + 1):
             self.frenar_si_pidieron_detener()
             print(
-                f"  ↺ Issue conocido de Brasil RAQ: intento completo "
-                f"{attempt}/3 (recargando landing y formulario)..."
+                f"  ↺ RAQ: intento completo {attempt}/{total_attempts} "
+                "(recargando landing y formulario)..."
             )
             try:
                 self.driver.switch_to.default_content()
@@ -5120,8 +5178,10 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
             _total_leads = max(0, sheet.max_row - 1)
             _done_leads = 0
             # Resumen autoritativo por formulario (lo lee la UI para el modal / email).
-            self.run_summary = {"ok": 0, "fail": 0, "warn": 0, "total": _total_leads,
-                                "fail_rows": [], "warn_rows": []}
+            self.run_summary = {
+                "ok": 0, "fail": 0, "warn": 0, "total": _total_leads,
+                "ok_rows": [], "fail_rows": [], "warn_rows": [],
+            }
 
             # Encabezados SIN filtrar los vacíos: los índices tienen que alinear con la fila
             raw_headers = [cell.value for cell in sheet[1]]
@@ -5445,45 +5505,64 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
                         result_text, ty_page_name = self.submit_and_verify_form(ss_counter, expected_form_url)
 
                         # 5b. Fix específico Brasil: re-ingresar doc via send_keys antes del retry genérico
-                        if ty_page_name is None and "Error visual" in (result_text or ""):
+                        _raq_total_attempts = self._raq_total_attempts(
+                            landing_url, expected_form_url
+                        )
+                        if (
+                            ty_page_name is None
+                            and not _raq_total_attempts
+                            and "Error visual" in (result_text or "")
+                        ):
                             if self._refill_brasil_doc_sendkeys(form_data):
                                 print("  ↺ Re-ingreso doc Brasil via send_keys, reintentando envío...")
                                 result_text, ty_page_name = self.submit_and_verify_form(ss_counter, expected_form_url)
 
-                        # 5b2. Este popup de Brasil RAQ requiere recargar landing, re-llenar y reenviar;
-                        # los demás errores event_id conservan su retry de recarga automática.
+                        # 5b2. Los RAQ se reintentan desde la landing completa para evitar
+                        # falsos negativos; fuera de Brasil son 2 intentos totales y en Brasil 3.
                         _event_id_retry_done = False
                         if (
                             ty_page_name is None
-                            and isinstance(result_text, str)
-                            and result_text.startswith("ERROR_BRAZIL_RAQ_KNOWN:")
+                            and _raq_total_attempts
+                            and not self.config.get("solo_verificar_visual", False)
+                            and not self.config.get("no_enviar_lead", False)
                         ):
                             _event_id_retry_done = True
-                            print(
-                                "  ↺ Issue conocido de Brasil RAQ detectado. "
-                                "Se harán hasta 2 reintentos completos adicionales."
-                            )
+                            _initial_result_text = result_text
+                            print(f"  ↺ RAQ fallido: se permiten hasta {_raq_total_attempts} intentos totales.")
                             (
                                 _retry_result,
                                 _retry_ty_page,
                                 _retry_form_inserto,
                                 _retry_error,
-                            ) = self._retry_brazil_raq_submission(
+                            ) = self._retry_raq_submission(
                                 form_data,
                                 landing_url,
                                 expected_form_url,
                                 ss_counter,
                                 use_iframe,
                                 _is_libro_reclamaciones,
+                                _raq_total_attempts,
                             )
                             if _retry_ty_page is not None:
                                 result_text = _retry_result
                                 ty_page_name = _retry_ty_page
                                 if _retry_form_inserto:
                                     form_inserto_name = _retry_form_inserto
-                            else:
+                            elif (
+                                self._is_brazil_raq_form_url(expected_form_url)
+                                and isinstance(_retry_error, str)
+                                and _retry_error.startswith(
+                                    "ERROR_BRAZIL_RAQ_KNOWN:"
+                                )
+                            ):
                                 result_text = self._brazil_raq_final_issue_result()
                                 ty_page_name = None
+                            else:
+                                result_text = (
+                                    _retry_error
+                                    or _initial_result_text
+                                    or "Error RAQ: sin confirmación del envío."
+                                )
                         elif (
                             ty_page_name is None
                             and isinstance(result_text, str)
@@ -5899,6 +5978,7 @@ class BaseFormFiller(GMWrappedMixin, FormulariosAEMMixin, ReglasPorMercadoMixin,
                 try:
                     if _estado_fila == "ok":
                         self.run_summary["ok"] += 1
+                        self.run_summary["ok_rows"].append(i)
                     else:
                         # fila + motivo corto + URL (para el resumen rápido del modal / email).
                         # La URL importa: con "fila 6" solo, hay que abrir el Excel para saber

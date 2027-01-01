@@ -1420,6 +1420,18 @@
       ],
       "nombre_campo": "version",
       "origen": "autovalor"
+    },
+    {
+      "id": "i0116",
+      "valor": [
+        "fnjAQ",
+        "KjepqO"
+      ],
+      "paises": [
+        "Brasil"
+      ],
+      "nombre_campo": "Ingresa tu nombre de usuario",
+      "origen": "autovalor"
     }
   ],
   "dependencies": [

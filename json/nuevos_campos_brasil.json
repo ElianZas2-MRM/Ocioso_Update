@@ -1,6 +1,6 @@
 {
   "pais": "Brasil",
-  "ultima_deteccion": "2026-10-26T15:58:06",
+  "ultima_deteccion": "2026-12-30T14:54:58",
   "campos_nuevos": [
     {
       "id": "categories",
@@ -427,6 +427,13 @@
       "type": "text",
       "required": false,
       "label": "CEP (digite o CEP completo – apenas números – e localize a Concessionária mais próxima)",
+      "origen": "runtime_discovery"
+    },
+    {
+      "id": "i0116",
+      "type": "text",
+      "required": true,
+      "label": "Ingresa tu nombre de usuario",
       "origen": "runtime_discovery"
     }
   ]
